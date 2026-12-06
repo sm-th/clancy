@@ -9,6 +9,7 @@ import UniformTypeIdentifiers
 @MainActor
 final class Collector: ObservableObject {
     @Published private(set) var enabled: Bool
+    @Published private(set) var saveImages: Bool
     @Published private(set) var status = "Starting"
     @Published private(set) var diagnostics = Diagnostics()
     @Published private(set) var archive: HistoryStore?
@@ -37,6 +38,7 @@ final class Collector: ObservableObject {
 
     init() {
         enabled = defaults.bool(forKey: "collectionEnabled")
+        saveImages = defaults.bool(forKey: "saveWindowImages")
         exclusions = defaults.stringArray(forKey: "excludedApps").map { Set($0) } ?? Self.initialExclusions
     }
 
@@ -73,11 +75,19 @@ final class Collector: ObservableObject {
         if let archive { NSWorkspace.shared.activateFileViewerSelecting([archive.url]) }
     }
 
-    func toggleCollection() {
-        enabled.toggle()
+    func setCollectionEnabled(_ enabled: Bool) {
+        guard self.enabled != enabled else { return }
+        self.enabled = enabled
         defaults.set(enabled, forKey: "collectionEnabled")
         invalidate()
         status = enabled ? "Waiting for an active window" : "Paused"
+    }
+
+    func setSaveImages(_ enabled: Bool) {
+        guard saveImages != enabled else { return }
+        saveImages = enabled
+        defaults.set(enabled, forKey: "saveWindowImages")
+        invalidate()
     }
 
     func requestScreenPermission() { _ = CGRequestScreenCaptureAccess() }
@@ -279,13 +289,14 @@ final class Collector: ObservableObject {
             } catch {
                 totals.ocrSeconds += ProcessInfo.processInfo.systemUptime - now
                 totals.ocrFailures += 1
-                setStatus("OCR failed; trying again on a new sample")
+                setStatus("OCR failed; retrying")
                 return current
             }
             guard valid(token) else { return current }
             do {
                 let id = try await archive.record(episode: current.id, appName: current.target.appName,
-                                                  bundleID: current.target.bundleID, text: text, at: observed)
+                                                  bundleID: current.target.bundleID, text: text, at: observed,
+                                                  image: saveImages ? image : nil)
                 if id != 0, id != current.row { totals.recorded += 1 }
                 current.row = id == 0 ? nil : id
                 current.lastWritten = observed

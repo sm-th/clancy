@@ -1,3 +1,4 @@
+import CoreGraphics
 import Darwin
 import Foundation
 import SQLite3
@@ -35,9 +36,10 @@ enum HistoryStoreError: LocalizedError {
 actor HistoryStore {
     let url: URL
     private let connection: Connection
+    private let previewLimit: Int64
     private var tail: (episode: UUID, id: Int64, normalized: String)?
 
-    init(url: URL) throws {
+    init(url: URL, previewLimit: Int64 = 1_000) throws {
         let path = url.path
         guard url.isFileURL, !path.isEmpty, !path.utf8.contains(0) else {
             throw HistoryStoreError.invalidLocation
@@ -47,37 +49,72 @@ actor HistoryStore {
         let connection = try Connection(path: path)
         try connection.configure()
         self.connection = connection
+        self.previewLimit = max(0, previewLimit)
         self.url = url
     }
 
-    func record(episode: UUID, appName: String, bundleID: String, text: String, at: Date) throws -> Int64 {
+    func record(episode: UUID, appName: String, bundleID: String, text: String, at: Date,
+                image: CGImage? = nil) throws -> Int64 {
         let normalized = Self.normalized(text)
-        if normalized.isEmpty {
-            tail = nil
-            return 0
-        }
-
-        if let tail, tail.episode == episode, tail.normalized.utf8.elementsEqual(normalized.utf8) {
+        if image == nil, let tail, tail.episode == episode, tail.normalized.utf8.elementsEqual(normalized.utf8) {
             try confirm(id: tail.id, at: at)
             return tail.id
         }
 
-        // A different observation ends the old interval even if saving the new one fails.
+        // End the previous interval even if this observation cannot be saved.
         tail = nil
+        let jpeg = image.flatMap(FrameJPEG.encode)
+        guard !normalized.isEmpty || jpeg != nil else { return 0 }
         let operation = "Recording history"
-        let id = try connection.statement("""
-            INSERT INTO readings (app_name, bundle_id, text, first_seen, last_seen)
-            VALUES (?1, ?2, ?3, ?4, ?4)
-            """, operation) { statement in
-            try Connection.bind(appName, to: 1, in: statement, operation)
-            try Connection.bind(bundleID, to: 2, in: statement, operation)
-            try Connection.bind(text, to: 3, in: statement, operation)
-            try Connection.check(sqlite3_bind_double(statement, 4, at.timeIntervalSince1970), operation)
-            try Connection.finish(statement, operation)
-            return sqlite3_last_insert_rowid(connection.handle)
+        let id = try connection.transaction {
+            let id = try connection.statement("""
+                INSERT INTO readings (app_name, bundle_id, text, first_seen, last_seen)
+                VALUES (?1, ?2, ?3, ?4, ?4)
+                """, operation) { statement in
+                try Connection.bind(appName, to: 1, in: statement, operation)
+                try Connection.bind(bundleID, to: 2, in: statement, operation)
+                try Connection.bind(normalized.isEmpty ? "" : text, to: 3, in: statement, operation)
+                try Connection.check(sqlite3_bind_double(statement, 4, at.timeIntervalSince1970), operation)
+                try Connection.finish(statement, operation)
+                return sqlite3_last_insert_rowid(connection.handle)
+            }
+            if let jpeg {
+                try jpeg.withUnsafeBytes { raw in
+                    try connection.statement("INSERT INTO previews (reading_id, jpeg) VALUES (?1, ?2)", operation) { statement in
+                        try Connection.check(sqlite3_bind_int64(statement, 1, id), operation)
+                        try Connection.check(sqlite3_bind_blob(statement, 2, raw.baseAddress, Int32(raw.count), nil), operation)
+                        try Connection.finish(statement, operation)
+                    }
+                }
+            }
+            if id > previewLimit { try expirePreviews(through: id - previewLimit) }
+            return id
         }
-        tail = (episode, id, normalized)
+        if image == nil, !normalized.isEmpty { tail = (episode, id, normalized) }
         return id
+    }
+
+    func preview(id: Int64) throws -> Data? {
+        let operation = "Reading window image"
+        return try connection.statement("SELECT jpeg FROM previews WHERE reading_id = ?1", operation) { statement in
+            try Connection.check(sqlite3_bind_int64(statement, 1, id), operation)
+            guard try Connection.next(statement, operation), let bytes = sqlite3_column_blob(statement, 0) else { return nil }
+            return Data(bytes: bytes, count: Int(sqlite3_column_bytes(statement, 0)))
+        }
+    }
+
+    private func expirePreviews(through id: Int64) throws {
+        let operation = "Expiring old window images"
+        // Image-only entries are no longer useful without their image.
+        for sql in [
+            "DELETE FROM readings WHERE id IN (SELECT reading_id FROM previews WHERE reading_id <= ?1) AND text = ''",
+            "DELETE FROM previews WHERE reading_id <= ?1",
+        ] {
+            try connection.statement(sql, operation) { statement in
+                try Connection.check(sqlite3_bind_int64(statement, 1, id), operation)
+                try Connection.finish(statement, operation)
+            }
+        }
     }
 
     func confirm(id: Int64, at: Date) throws {
@@ -298,7 +335,12 @@ private final class Connection {
             return mode == "wal"
         }
         guard wal else { throw HistoryStoreError.walUnavailable }
-        try execute("PRAGMA synchronous = FULL; PRAGMA fullfsync = ON; PRAGMA temp_store = MEMORY;", "Configuring history")
+        try execute("""
+            PRAGMA synchronous = FULL;
+            PRAGMA fullfsync = ON;
+            PRAGMA temp_store = MEMORY;
+            PRAGMA foreign_keys = ON;
+            """, "Configuring history")
         try transaction {
             try execute("""
                 CREATE TABLE IF NOT EXISTS readings (
@@ -308,6 +350,10 @@ private final class Connection {
                     text TEXT NOT NULL,
                     first_seen REAL NOT NULL,
                     last_seen REAL NOT NULL
+                );
+                CREATE TABLE IF NOT EXISTS previews (
+                    reading_id INTEGER PRIMARY KEY REFERENCES readings(id) ON DELETE CASCADE,
+                    jpeg BLOB NOT NULL
                 );
                 CREATE INDEX IF NOT EXISTS readings_recent ON readings(last_seen DESC, id DESC);
                 CREATE VIRTUAL TABLE IF NOT EXISTS readings_fts USING fts5(

@@ -20,7 +20,7 @@ struct ClancyApp: App {
         MenuBarExtra {
             StatusMenu(collector: delegate.collector)
         } label: {
-            StatusIcon(collector: delegate.collector)
+            Image(systemName: "text.viewfinder").accessibilityLabel("Clancy")
         }
         Window("Clancy History", id: "history") {
             HistoryView(collector: delegate.collector)
@@ -40,34 +40,19 @@ struct ClancyApp: App {
     }
 }
 
-private struct StatusIcon: View {
-    @ObservedObject var collector: Collector
-
-    var body: some View {
-        Image(systemName: !collector.enabled ? "pause.circle" :
-            collector.status.hasPrefix("Collecting:") ? "text.viewfinder" : "circle.dotted")
-            .accessibilityLabel("Clancy: \(collector.status)")
-    }
-}
-
 private struct StatusMenu: View {
-    @ObservedObject var collector: Collector
+    let collector: Collector
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Text(collector.status)
-        Text("\(displayCPU(collector.diagnostics.cpu)) CPU | \(collector.diagnostics.ocrPerMinute.map(String.init) ?? "--") OCR/min")
-        Divider()
-        Button(collector.enabled ? "Pause Collection" : "Enable Collection", action: collector.toggleCollection)
+        Button("Enable Collection") { collector.setCollectionEnabled(true) }
+        Button("Pause Collection") { collector.setCollectionEnabled(false) }
         Button("History...") { show("history") }
         Button("Diagnostics...") { show("diagnostics") }
         Button("Excluded Apps...") { show("exclusions") }
         Divider()
         Button("Grant Screen Recording", action: collector.requestScreenPermission)
         Button("Grant Accessibility", action: collector.requestAccessibilityPermission)
-        Button(collector.loginEnabled ? "Disable Launch at Login" : "Enable Launch at Login", action: collector.toggleLogin)
-        if collector.archiveError != nil { Button("Retry Opening Archive", action: collector.openArchive) }
-        Button("Show Database in Finder", action: collector.revealArchive).disabled(collector.archive == nil)
         Divider()
         Button("Quit Clancy") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
@@ -99,7 +84,7 @@ private struct HistoryView: View {
                 List(readings, selection: $selection) { reading in
                     VStack(alignment: .leading, spacing: 4) {
                         Text(reading.appName).font(.headline)
-                        Text(reading.text).lineLimit(2)
+                        Text(reading.text.isEmpty ? "Image only" : reading.text).lineLimit(2)
                         Text(reading.firstSeen.formatted(date: .abbreviated, time: .standard))
                             .font(.caption).foregroundStyle(.secondary)
                     }
@@ -112,8 +97,14 @@ private struct HistoryView: View {
                         Text("First seen: \(reading.firstSeen.formatted())")
                         Text("Last confirmed: \(reading.lastSeen.formatted())")
                         ScrollView {
-                            Text(reading.text).frame(maxWidth: .infinity, alignment: .leading)
-                                .textSelection(.enabled)
+                            VStack(alignment: .leading, spacing: 12) {
+                                if let archive = collector.archive {
+                                    SavedWindowImage(archive: archive, readingID: reading.id).id(reading.id)
+                                }
+                                if !reading.text.isEmpty {
+                                    Text(reading.text).textSelection(.enabled)
+                                }
+                            }.frame(maxWidth: .infinity, alignment: .leading)
                         }
                         Button("Delete Observation", role: .destructive) { confirmDelete = true }
                     }
@@ -160,6 +151,33 @@ private struct HistoryView: View {
     }
 }
 
+private struct SavedWindowImage: View {
+    let archive: HistoryStore
+    let readingID: Int64
+    @State private var image: NSImage?
+    @State private var message: String?
+
+    var body: some View {
+        Group {
+            if let image {
+                Image(nsImage: image).resizable().scaledToFit().accessibilityLabel("Saved window image")
+            } else if let message {
+                Text(message).font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .task {
+            do {
+                let data = try await archive.preview(id: readingID)
+                guard !Task.isCancelled else { return }
+                image = data.flatMap { NSImage(data: $0) }
+                message = image == nil ? "No saved image" : nil
+            } catch {
+                if !Task.isCancelled { message = error.localizedDescription }
+            }
+        }
+    }
+}
+
 private struct DiagnosticsView: View {
     @ObservedObject var collector: Collector
 
@@ -174,12 +192,13 @@ private struct DiagnosticsView: View {
             Section("Capture and OCR") {
                 LabeledContent("Status", value: collector.status)
                 LabeledContent("Screenshots inspected", value: d.samples.formatted())
+                LabeledContent("Collection enabled", value: collector.enabled ? "Yes" : "No")
                 LabeledContent("Samples skipped before OCR", value: d.skipped.formatted())
                 LabeledContent("OCR attempts", value: d.ocrRuns.formatted())
                 LabeledContent("OCR failures", value: d.ocrFailures.formatted())
                 LabeledContent("OCR/min (recent)", value: d.ocrPerMinute?.formatted() ?? "Collecting samples")
                 LabeledContent("Average OCR time", value: d.averageOCR.map { "\(Int(($0 * 1_000).rounded())) ms" } ?? "No OCR yet")
-                LabeledContent("New text observations", value: d.recorded.formatted())
+                LabeledContent("New observations", value: d.recorded.formatted())
                 LabeledContent("Counters since", value: d.since.formatted())
             }
             Section("System power") {
@@ -187,6 +206,14 @@ private struct DiagnosticsView: View {
                 LabeledContent("Low Power Mode", value: d.lowPower ? "On" : "Off")
                 Text("Battery charge is for the whole Mac, not an estimate for Clancy. CPU is one-core equivalent and excludes WindowServer and other processes. Compare Clancy on and paused in Activity Monitor for a system-wide view.")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            Section("Settings") {
+                Toggle("Save Window Images", isOn: Binding(get: { collector.saveImages }, set: collector.setSaveImages))
+                Text("Images may contain sensitive information. Turning this off does not remove existing images.")
+                    .font(.caption).foregroundStyle(.secondary)
+                Button(collector.loginEnabled ? "Disable Launch at Login" : "Enable Launch at Login", action: collector.toggleLogin)
+                if collector.archiveError != nil { Button("Retry Opening Archive", action: collector.openArchive) }
+                Button("Show Database in Finder", action: collector.revealArchive).disabled(collector.archive == nil)
             }
             if let error = collector.archiveError ?? collector.settingsError {
                 Section("Error") { Text(error).foregroundStyle(.red).textSelection(.enabled) }

@@ -1,5 +1,4 @@
 import AppKit
-import ApplicationServices
 import Combine
 import CoreGraphics
 import Foundation
@@ -7,20 +6,6 @@ import OSLog
 import ScreenCaptureKit
 import ServiceManagement
 import UniformTypeIdentifiers
-
-struct CapturePermissions: Equatable {
-    let screenRecording: Bool
-    let accessibility: Bool
-
-    var blocker: String? {
-        switch (screenRecording, accessibility) {
-        case (true, true): nil
-        case (false, true): "Screen Recording access required"
-        case (true, false): "Accessibility access required"
-        case (false, false): "Screen Recording and Accessibility access required"
-        }
-    }
-}
 
 @MainActor
 final class Collector: ObservableObject {
@@ -31,7 +16,7 @@ final class Collector: ObservableObject {
     @Published private(set) var status = "Starting"
     @Published private(set) var captureWarningActive = false
     @Published private(set) var lastCaptureWarning: CaptureWarning?
-    @Published private(set) var permissions = CapturePermissions(screenRecording: false, accessibility: false)
+    @Published private(set) var screenRecordingGranted = false
     @Published private(set) var diagnostics = Diagnostics()
     @Published private(set) var archive: HistoryStore?
     @Published private(set) var archiveError: String?
@@ -59,15 +44,10 @@ final class Collector: ObservableObject {
         let date: Date
     }
 
-    private static let initialExclusions: Set<String> = [
-        "com.apple.Passwords", "com.apple.keychainaccess", "com.agilebits.onepassword7",
-        "com.1password.1password", "com.bitwarden.desktop", "org.keepassxc.keepassxc",
-    ]
-
     init() {
         enabled = defaults.bool(forKey: Self.collectionEnabledKey)
         saveImages = defaults.bool(forKey: "saveWindowImages")
-        exclusions = defaults.stringArray(forKey: "excludedApps").map { Set($0) } ?? Self.initialExclusions
+        exclusions = Set(defaults.stringArray(forKey: "excludedApps") ?? []).subtracting(WindowSampler.protectedBundleIDs)
     }
 
     func start() {
@@ -136,16 +116,9 @@ final class Collector: ObservableObject {
         refreshPermissions()
     }
 
-    func requestAccessibilityPermission() {
-        let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
-        _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
-        refreshPermissions()
-    }
-
     func refreshPermissions() {
-        let current = CapturePermissions(screenRecording: CGPreflightScreenCaptureAccess(),
-                                         accessibility: AXIsProcessTrusted())
-        if permissions != current { permissions = current }
+        let granted = CGPreflightScreenCaptureAccess()
+        if screenRecordingGranted != granted { screenRecordingGranted = granted }
     }
 
     func toggleLogin() {
@@ -172,11 +145,13 @@ final class Collector: ObservableObject {
         picker.directoryURL = URL(fileURLWithPath: "/Applications", isDirectory: true)
         guard picker.runModal() == .OK, let url = picker.url,
               let identifier = Bundle(url: url)?.bundleIdentifier else { return }
+        guard !WindowSampler.protectedBundleIDs.contains(identifier) else { return }
         exclusions.insert(identifier)
         saveExclusions()
     }
 
     func removeExclusion(_ bundleID: String) {
+        guard !WindowSampler.protectedBundleIDs.contains(bundleID) else { return }
         exclusions.remove(bundleID)
         saveExclusions()
     }
@@ -260,10 +235,10 @@ final class Collector: ObservableObject {
                 continue
             }
             refreshPermissions()
-            if let blocker = permissions.blocker {
+            if !screenRecordingGranted {
                 if let episode { await finish(episode) }
                 episode = nil
-                reportCaptureFailure(blocker)
+                reportCaptureFailure("Screen Recording access required")
                 await delay(2)
                 continue
             }
@@ -311,7 +286,7 @@ final class Collector: ObservableObject {
             guard valid(token) else { return current }
             guard let image else {
                 totals.skipped += 1
-                reportCaptureFailure("No frame from the focused window", bundleID: current.target.bundleID)
+                reportCaptureFailure("No frame from the foreground window", bundleID: current.target.bundleID)
                 return current
             }
             let observed = Date()

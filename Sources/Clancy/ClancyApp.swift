@@ -66,7 +66,6 @@ private struct StatusMenu: View {
         Button("Excluded Apps...") { show("exclusions") }
         Divider()
         Button("Grant Screen Recording", action: collector.requestScreenPermission)
-        Button("Grant Accessibility", action: collector.requestAccessibilityPermission)
         Divider()
         Button("Quit Clancy") { NSApp.terminate(nil) }.keyboardShortcut("q")
     }
@@ -204,9 +203,8 @@ private struct DiagnosticsView: View {
                 LabeledContent("Database, WAL and SHM", value: displayBytes(d.storageBytes))
             }
             Section("Permissions for This Copy") {
-                LabeledContent("Screen Recording", value: collector.permissions.screenRecording ? "Granted" : "Not granted")
-                LabeledContent("Accessibility", value: collector.permissions.accessibility ? "Granted" : "Not granted")
-                if collector.permissions.blocker != nil {
+                LabeledContent("Screen Recording", value: collector.screenRecordingGranted ? "Granted" : "Not granted")
+                if !collector.screenRecordingGranted {
                     Text("If Settings already shows Clancy as allowed, it may list an older build. Quit Clancy, remove its stale entry under Privacy & Security, add the current Clancy.app, and reopen it.")
                         .font(.caption).foregroundStyle(.secondary)
                 }
@@ -261,16 +259,20 @@ private struct ExclusionsView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            Text("Clancy skips these apps before capture. It does not detect a visible password inside an allowed app.")
-            List(collector.exclusions.sorted(), id: \.self, selection: $selection) { identifier in
-                Text(identifier).tag(identifier)
+            Text("Built-in exclusions always apply. Pause collection or exclude the browser before displaying secrets inside it, including passwords from an extension.")
+            List(collector.exclusions.union(WindowSampler.protectedBundleIDs).sorted(), id: \.self, selection: $selection) { identifier in
+                if WindowSampler.protectedBundleIDs.contains(identifier) {
+                    LabeledContent(identifier, value: "Always excluded").tag(identifier)
+                } else {
+                    Text(identifier).tag(identifier)
+                }
             }
             HStack {
                 Button("Exclude App...", action: collector.addExclusion)
                 Button("Remove Exclusion") {
                     if let selection { collector.removeExclusion(selection) }
                     selection = nil
-                }.disabled(selection == nil)
+                }.disabled(selection.map { WindowSampler.protectedBundleIDs.contains($0) } ?? true)
             }
         }
         .padding()

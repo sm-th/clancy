@@ -1,7 +1,5 @@
 import AppKit
-import ApplicationServices
 import CoreGraphics
-import Darwin
 import ScreenCaptureKit
 
 struct CaptureTarget: Equatable, Sendable {
@@ -12,6 +10,10 @@ struct CaptureTarget: Equatable, Sendable {
 
     static func == (lhs: Self, rhs: Self) -> Bool {
         lhs.pid == rhs.pid && lhs.windowID == rhs.windowID && lhs.bundleID == rhs.bundleID
+    }
+
+    func matchesSource(id: CGWindowID, pid: pid_t, bundleID: String) -> Bool {
+        windowID == id && self.pid == pid && self.bundleID == bundleID
     }
 }
 
@@ -24,17 +26,12 @@ enum FocusResolution {
 enum WindowFocusFailure: String, Error {
     case noForegroundApp = "No foreground app"
     case focusChanged = "Foreground app changed"
-    case noFocusedWindow = "Accessibility did not return a focused window"
-    case idBridgeUnavailable = "macOS focused-window ID API unavailable"
-    case invalidWindowID = "Accessibility did not return a valid window ID"
-    case windowNotFound = "Window Server no longer lists the focused window"
-    case notVisible = "Focused window is not visible"
-    case unreadableWindow = "Window Server geometry unavailable"
+    case noVisibleWindow = "No visible normal window for the foreground app"
 }
 
 @MainActor
 final class WindowSampler {
-    struct FocusedWindow: Equatable, Sendable {
+    struct ForegroundWindow: Equatable, Sendable {
         let id: CGWindowID
         let bounds: CGRect
     }
@@ -42,20 +39,18 @@ final class WindowSampler {
     private struct PreparedCapture {
         let target: CaptureTarget
         let app: NSRunningApplication
-        let window: FocusedWindow
+        let window: ForegroundWindow
         let displayScale: CGFloat?
         let filter: SCContentFilter
         let configuration: SCStreamConfiguration
     }
 
-    private typealias WindowIDLookup = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> Int32
-    private nonisolated static let windowIDLookup: WindowIDLookup? = {
-        // Private, optional bridge. Keep the system framework loaded for the lifetime of the pointer.
-        guard let framework = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
-                                     RTLD_LAZY | RTLD_LOCAL),
-              let symbol = dlsym(framework, "_AXUIElementGetWindow") else { return nil }
-        return unsafeBitCast(symbol, to: WindowIDLookup.self)
-    }()
+    nonisolated static let protectedBundleIDs: Set<String> = [
+        "com.apple.Passwords", "com.apple.keychainaccess",
+        "com.1password.1password", "com.agilebits.onepassword7",
+        "com.agilebits.onepassword-osx", "com.agilebits.onepassword-osx-helper",
+        "com.bitwarden.desktop", "org.keepassxc.keepassxc",
+    ]
 
     private let focusQueue = DispatchQueue(label: "Clancy.window-focus", qos: .userInitiated)
     private var exclusions: Set<String> = []
@@ -70,25 +65,22 @@ final class WindowSampler {
             cached = nil
             return .unavailable(.noForegroundApp, bundleID: nil)
         }
-        guard !exclusions.contains(bundleID) else {
+        guard !Self.isExcluded(bundleID, in: exclusions) else {
             cached = nil
             return .excluded(bundleID)
         }
-        let resolution = await focusedWindow(pid: app.processIdentifier)
+        let window = await foregroundWindow(pid: app.processIdentifier)
         guard !Task.isCancelled, frontmostApp() == app else {
             cached = nil
             return .unavailable(.focusChanged, bundleID: nil)
         }
-        guard !self.exclusions.contains(bundleID) else {
+        guard !Self.isExcluded(bundleID, in: self.exclusions) else {
             cached = nil
             return .excluded(bundleID)
         }
-        let window: FocusedWindow
-        switch resolution {
-        case let .success(focused): window = focused
-        case let .failure(reason):
+        guard let window else {
             cached = nil
-            return .unavailable(reason, bundleID: bundleID)
+            return .unavailable(.noVisibleWindow, bundleID: bundleID)
         }
         let target = CaptureTarget(pid: app.processIdentifier, windowID: window.id,
                                    bundleID: bundleID, appName: app.localizedName ?? bundleID)
@@ -116,7 +108,7 @@ final class WindowSampler {
             }
             let image = try await SCScreenshotManager.captureImage(contentFilter: prepared.filter,
                                                                    configuration: prepared.configuration)
-            guard let current = await checkedFocus(target, app: app, valid: valid),
+            guard let current = await checkedWindow(target, app: app, valid: valid),
                   current == prepared.window, displayScale(at: current.bounds) == prepared.displayScale else {
                 cached = nil
                 return nil
@@ -133,7 +125,7 @@ final class WindowSampler {
     private func prepare(_ target: CaptureTarget, app: NSRunningApplication,
                          valid: @MainActor () -> Bool) async throws -> PreparedCapture? {
         if cached?.target == target, cached?.app == app {
-            guard let window = await checkedFocus(target, app: app, valid: valid) else { return nil }
+            guard let window = await checkedWindow(target, app: app, valid: valid) else { return nil }
             if let cached, cached.target == target, cached.app == app, cached.window == window,
                let scale = cached.displayScale, scale == displayScale(at: window.bounds) {
                 return cached
@@ -142,11 +134,10 @@ final class WindowSampler {
         cached = nil
         let content = try await SCShareableContent.current
         guard let source = content.windows.first(where: {
-            guard $0.windowID == target.windowID, $0.isOnScreen,
+            guard $0.isOnScreen, $0.windowLayer == Int(CGWindowLevelForKey(.normalWindow)),
                   let owner = $0.owningApplication else { return false }
-            return owner.processID == target.pid && owner.bundleIdentifier == target.bundleID
-        }), let window = await checkedFocus(target, app: app, valid: valid),
-            Self.sameBounds(source.frame, window.bounds) else { return nil }
+            return target.matchesSource(id: $0.windowID, pid: owner.processID, bundleID: owner.bundleIdentifier)
+        }), let window = await checkedWindow(target, app: app, valid: valid) else { return nil }
 
         let filter = SCContentFilter(desktopIndependentWindow: source)
         let size = filter.contentRect.size
@@ -181,15 +172,19 @@ final class WindowSampler {
     }
 
     private func allowed(_ target: CaptureTarget, valid: @MainActor () -> Bool) -> Bool {
-        !Task.isCancelled && valid() && !exclusions.contains(target.bundleID)
+        !Task.isCancelled && valid() && !Self.isExcluded(target.bundleID, in: exclusions)
     }
 
-    private func checkedFocus(_ target: CaptureTarget, app: NSRunningApplication,
-                              valid: @MainActor () -> Bool) async -> FocusedWindow? {
+    nonisolated static func isExcluded(_ bundleID: String, in exclusions: Set<String>) -> Bool {
+        protectedBundleIDs.contains(bundleID) || exclusions.contains(bundleID)
+    }
+
+    private func checkedWindow(_ target: CaptureTarget, app: NSRunningApplication,
+                               valid: @MainActor () -> Bool) async -> ForegroundWindow? {
         guard allowed(target, valid: valid), frontmostApp() == app else { return nil }
-        let resolution = await focusedWindow(pid: target.pid)
+        let window = await foregroundWindow(pid: target.pid)
         guard allowed(target, valid: valid), frontmostApp() == app,
-              case let .success(window) = resolution, window.id == target.windowID else { return nil }
+              let window, window.id == target.windowID else { return nil }
         return window
     }
 
@@ -208,51 +203,32 @@ final class WindowSampler {
         return scale
     }
 
-    private func focusedWindow(pid: pid_t) async -> Result<FocusedWindow, WindowFocusFailure> {
+    private func foregroundWindow(pid: pid_t) async -> ForegroundWindow? {
         await withCheckedContinuation { continuation in
             focusQueue.async {
-                continuation.resume(returning: Self.readFocusedWindow(pid: pid))
+                let windows = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID)
+                    as? [[String: Any]]
+                continuation.resume(returning: Self.firstWindow(ownedBy: pid, in: windows ?? []))
             }
         }
     }
 
-    private nonisolated static func readFocusedWindow(pid: pid_t) -> Result<FocusedWindow, WindowFocusFailure> {
-        guard let windowIDLookup else { return .failure(.idBridgeUnavailable) }
-        let app = AXUIElementCreateApplication(pid)
-        var focused: CFTypeRef?
-        guard AXUIElementSetMessagingTimeout(app, 0.075) == .success,
-              AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
-              let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return .failure(.noFocusedWindow) }
-
-        var id = kCGNullWindowID
-        let window = focused as! AXUIElement
-        guard AXUIElementSetMessagingTimeout(window, 0.075) == .success,
-              windowIDLookup(window, &id) == AXError.success.rawValue, id != kCGNullWindowID else {
-            return .failure(.invalidWindowID)
+    // Core Graphics supplies onscreen windows in front-to-back order. Never select a
+    // window owned by another process, regardless of its position or title.
+    nonisolated static func firstWindow(ownedBy pid: pid_t, in windows: [[String: Any]]) -> ForegroundWindow? {
+        let normalLevel = Int(CGWindowLevelForKey(.normalWindow))
+        for record in windows {
+            guard record[kCGWindowOwnerPID as String] as? pid_t == pid,
+                  record[kCGWindowLayer as String] as? Int == normalLevel,
+                  record[kCGWindowIsOnscreen as String] as? Bool == true,
+                  (record[kCGWindowAlpha as String] as? CGFloat ?? 0) > 0 else { continue }
+            guard let id = record[kCGWindowNumber as String] as? CGWindowID, id != kCGNullWindowID,
+                  let dictionary = record[kCGWindowBounds as String] as? [String: Any],
+                  let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+                  bounds.minX.isFinite, bounds.minY.isFinite, bounds.width.isFinite, bounds.height.isFinite,
+                  bounds.width > 0, bounds.height > 0 else { return nil }
+            return ForegroundWindow(id: id, bounds: bounds)
         }
-        // This Core Graphics call expects a CFArray of raw IDs, not boxed CFNumbers.
-        var rawID = UnsafeRawPointer(bitPattern: UInt(id))
-        let requested = CFArrayCreate(nil, &rawID, 1, nil)
-        let records = CGWindowListCreateDescriptionFromArray(requested) as? [[String: Any]]
-        return describeFocusedWindow(id: id, pid: pid, record: records?.first)
-    }
-
-    nonisolated static func describeFocusedWindow(id: CGWindowID, pid: pid_t, record: [String: Any]?)
-        -> Result<FocusedWindow, WindowFocusFailure> {
-        guard id != kCGNullWindowID else { return .failure(.invalidWindowID) }
-        guard let record, record[kCGWindowNumber as String] as? CGWindowID == id,
-              record[kCGWindowOwnerPID as String] as? pid_t == pid else { return .failure(.windowNotFound) }
-        guard record[kCGWindowIsOnscreen as String] as? Bool == true,
-              (record[kCGWindowAlpha as String] as? CGFloat ?? 0) > 0 else { return .failure(.notVisible) }
-        guard let dictionary = record[kCGWindowBounds as String] as? [String: Any],
-              let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
-              bounds.minX.isFinite, bounds.minY.isFinite, bounds.width.isFinite, bounds.height.isFinite,
-              bounds.width > 0, bounds.height > 0 else { return .failure(.unreadableWindow) }
-        return .success(FocusedWindow(id: id, bounds: bounds))
-    }
-
-    private nonisolated static func sameBounds(_ a: CGRect, _ b: CGRect) -> Bool {
-        abs(a.minX - b.minX) <= 1 && abs(a.minY - b.minY) <= 1 &&
-            abs(a.width - b.width) <= 1 && abs(a.height - b.height) <= 1
+        return nil
     }
 }

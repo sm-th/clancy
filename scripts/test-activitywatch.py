@@ -53,7 +53,7 @@ def exercise(watcher: Path, work: Path) -> None:
     server_binary = Path(sys.executable).with_name("aw-server")
     with (work / "server.log").open("w+") as logs:
         server = subprocess.Popen(
-            [server_binary, "--testing", "--host", "127.0.0.1", "--port", str(port)],
+            [server_binary, "--testing", "--storage", "sqlite", "--host", "127.0.0.1", "--port", str(port)],
             cwd=work, env=env, stdout=logs, stderr=subprocess.STDOUT,
         )
         try:
@@ -111,6 +111,10 @@ def exercise(watcher: Path, work: Path) -> None:
             existing = request(f"{window_bucket}/events")
             assert len(existing) == 1 and existing[0]["data"] == {"app": "Editor", "title": "Existing window"}
             print("ActivityWatch received confirmed spans and single-capture markers, recovered after outage and cursor loss, and kept window history untouched.")
+        except Exception:
+            logs.seek(0)
+            print(logs.read(), file=sys.stderr)
+            raise
         finally:
             server.terminate()
             try:

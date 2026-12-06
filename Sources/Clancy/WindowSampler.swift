@@ -1,6 +1,7 @@
 import AppKit
 import ApplicationServices
 import CoreGraphics
+import Darwin
 import ScreenCaptureKit
 
 struct CaptureTarget: Equatable, Sendable {
@@ -17,21 +18,18 @@ struct CaptureTarget: Equatable, Sendable {
 enum FocusResolution {
     case target(CaptureTarget)
     case excluded(String)
-    case unavailable(WindowFocusFailure)
+    case unavailable(WindowFocusFailure, bundleID: String?)
 }
 
 enum WindowFocusFailure: String, Error {
     case noForegroundApp = "No foreground app"
     case focusChanged = "Foreground app changed"
     case noFocusedWindow = "Accessibility did not return a focused window"
-    case unreadableWindow = "Accessibility window attributes unavailable"
-    case minimized = "Focused window is minimized"
-    case noWindowList = "Window Server list unavailable"
-    case noMatchingBounds = "No window matches the focused bounds"
-    case titleMismatch = "Accessibility and Window Server titles differ"
-    case ambiguous = "Multiple windows match the focus"
-    case invalidWindowID = "Matching window has no valid ID"
-    case notVisible = "Matching window is not visible"
+    case idBridgeUnavailable = "macOS focused-window ID API unavailable"
+    case invalidWindowID = "Accessibility did not return a valid window ID"
+    case windowNotFound = "Window Server no longer lists the focused window"
+    case notVisible = "Focused window is not visible"
+    case unreadableWindow = "Window Server geometry unavailable"
 }
 
 @MainActor
@@ -50,6 +48,15 @@ final class WindowSampler {
         let configuration: SCStreamConfiguration
     }
 
+    private typealias WindowIDLookup = @convention(c) (AXUIElement, UnsafeMutablePointer<CGWindowID>) -> Int32
+    private nonisolated static let windowIDLookup: WindowIDLookup? = {
+        // Private, optional bridge. Keep the system framework loaded for the lifetime of the pointer.
+        guard let framework = dlopen("/System/Library/Frameworks/ApplicationServices.framework/ApplicationServices",
+                                     RTLD_LAZY | RTLD_LOCAL),
+              let symbol = dlsym(framework, "_AXUIElementGetWindow") else { return nil }
+        return unsafeBitCast(symbol, to: WindowIDLookup.self)
+    }()
+
     private let focusQueue = DispatchQueue(label: "Clancy.window-focus", qos: .userInitiated)
     private var exclusions: Set<String> = []
     private var cached: PreparedCapture?
@@ -61,16 +68,16 @@ final class WindowSampler {
         self.exclusions = exclusions
         guard !Task.isCancelled, let app = frontmostApp(), let bundleID = app.bundleIdentifier else {
             cached = nil
-            return .unavailable(.noForegroundApp)
+            return .unavailable(.noForegroundApp, bundleID: nil)
         }
         guard !exclusions.contains(bundleID) else {
             cached = nil
             return .excluded(bundleID)
         }
-        let resolution = await focusedWindow(pid: app.processIdentifier, bundleID: bundleID)
+        let resolution = await focusedWindow(pid: app.processIdentifier)
         guard !Task.isCancelled, frontmostApp() == app else {
             cached = nil
-            return .unavailable(.focusChanged)
+            return .unavailable(.focusChanged, bundleID: nil)
         }
         guard !self.exclusions.contains(bundleID) else {
             cached = nil
@@ -81,7 +88,7 @@ final class WindowSampler {
         case let .success(focused): window = focused
         case let .failure(reason):
             cached = nil
-            return .unavailable(reason)
+            return .unavailable(reason, bundleID: bundleID)
         }
         let target = CaptureTarget(pid: app.processIdentifier, windowID: window.id,
                                    bundleID: bundleID, appName: app.localizedName ?? bundleID)
@@ -180,7 +187,7 @@ final class WindowSampler {
     private func checkedFocus(_ target: CaptureTarget, app: NSRunningApplication,
                               valid: @MainActor () -> Bool) async -> FocusedWindow? {
         guard allowed(target, valid: valid), frontmostApp() == app else { return nil }
-        let resolution = await focusedWindow(pid: target.pid, bundleID: target.bundleID)
+        let resolution = await focusedWindow(pid: target.pid)
         guard allowed(target, valid: valid), frontmostApp() == app,
               case let .success(window) = resolution, window.id == target.windowID else { return nil }
         return window
@@ -201,99 +208,47 @@ final class WindowSampler {
         return scale
     }
 
-    private func focusedWindow(pid: pid_t, bundleID: String) async -> Result<FocusedWindow, WindowFocusFailure> {
+    private func focusedWindow(pid: pid_t) async -> Result<FocusedWindow, WindowFocusFailure> {
         await withCheckedContinuation { continuation in
             focusQueue.async {
-                continuation.resume(returning: Self.readFocusedWindow(pid: pid, bundleID: bundleID))
+                continuation.resume(returning: Self.readFocusedWindow(pid: pid))
             }
         }
     }
 
-    private nonisolated static func readFocusedWindow(pid: pid_t, bundleID: String)
-        -> Result<FocusedWindow, WindowFocusFailure> {
+    private nonisolated static func readFocusedWindow(pid: pid_t) -> Result<FocusedWindow, WindowFocusFailure> {
+        guard let windowIDLookup else { return .failure(.idBridgeUnavailable) }
         let app = AXUIElementCreateApplication(pid)
         var focused: CFTypeRef?
         guard AXUIElementSetMessagingTimeout(app, 0.075) == .success,
               AXUIElementCopyAttributeValue(app, kAXFocusedWindowAttribute as CFString, &focused) == .success,
               let focused, CFGetTypeID(focused) == AXUIElementGetTypeID() else { return .failure(.noFocusedWindow) }
 
+        var id = kCGNullWindowID
         let window = focused as! AXUIElement
-        let names = [kAXPositionAttribute, kAXSizeAttribute, kAXTitleAttribute, kAXMinimizedAttribute] as CFArray
-        var attributes: CFArray?
         guard AXUIElementSetMessagingTimeout(window, 0.075) == .success,
-              AXUIElementCopyMultipleAttributeValues(window, names, [], &attributes) == .success,
-              let values = attributes as? [AnyObject], values.count == 4,
-              CFGetTypeID(values[0]) == AXValueGetTypeID(), CFGetTypeID(values[1]) == AXValueGetTypeID(),
-              CFGetTypeID(values[3]) == CFBooleanGetTypeID() else { return .failure(.unreadableWindow) }
-        guard !CFBooleanGetValue(values[3] as! CFBoolean) else { return .failure(.minimized) }
-
-        var origin = CGPoint.zero
-        var size = CGSize.zero
-        guard AXValueGetValue(values[0] as! AXValue, .cgPoint, &origin),
-              AXValueGetValue(values[1] as! AXValue, .cgSize, &size),
-              origin.x.isFinite, origin.y.isFinite, size.width.isFinite, size.height.isFinite,
-              size.width > 0, size.height > 0 else { return .failure(.unreadableWindow) }
-        guard let windows = CGWindowListCopyWindowInfo([.optionAll, .excludeDesktopElements], kCGNullWindowID)
-                as? [[String: Any]] else { return .failure(.noWindowList) }
-        return matchFocusedWindow(pid: pid, bundleID: bundleID, bounds: CGRect(origin: origin, size: size),
-                                  title: values[2] as? String, windows: windows)
+              windowIDLookup(window, &id) == AXError.success.rawValue, id != kCGNullWindowID else {
+            return .failure(.invalidWindowID)
+        }
+        // This Core Graphics call expects a CFArray of raw IDs, not boxed CFNumbers.
+        var rawID = UnsafeRawPointer(bitPattern: UInt(id))
+        let requested = CFArrayCreate(nil, &rawID, 1, nil)
+        let records = CGWindowListCreateDescriptionFromArray(requested) as? [[String: Any]]
+        return describeFocusedWindow(id: id, pid: pid, record: records?.first)
     }
 
-    nonisolated static func matchFocusedWindow(pid: pid_t, bundleID: String, bounds: CGRect,
-                                               title: String?, windows: [[String: Any]])
+    nonisolated static func describeFocusedWindow(id: CGWindowID, pid: pid_t, record: [String: Any]?)
         -> Result<FocusedWindow, WindowFocusFailure> {
-        // AX has no public window ID. Include offscreen candidates in ambiguity checks so
-        // an offscreen focused window cannot silently be replaced by an onscreen sibling.
-        var boundsMatches = 0
-        var match: (index: Int, bounds: CGRect)?
-        var chromeMismatch: (index: Int, bounds: CGRect, title: String)?
-        var titleAgrees = false
-        for (index, entry) in windows.enumerated() {
-            guard entry[kCGWindowOwnerPID as String] as? pid_t == pid,
-                  let dictionary = entry[kCGWindowBounds as String] as? [String: Any],
-                  let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
-                  sameBounds(rect, bounds) else { continue }
-            boundsMatches += 1
-            if let title, !title.isEmpty,
-               let candidate = entry[kCGWindowName as String] as? String, !candidate.isEmpty {
-                if candidate != title {
-                    if boundsMatches == 1 && bundleID == "com.google.Chrome" {
-                        chromeMismatch = (index, rect, candidate)
-                    }
-                    continue
-                }
-                titleAgrees = true
-            }
-            // Missing titles cannot disambiguate two otherwise plausible candidates.
-            guard match == nil else { return .failure(.ambiguous) }
-            match = (index, rect)
-        }
-        guard boundsMatches > 0 else { return .failure(.noMatchingBounds) }
-        // A title with Chrome's suffix removed is not evidence for choosing among siblings.
-        guard boundsMatches == 1 || titleAgrees else { return .failure(.ambiguous) }
-        if match == nil, let title, let chromeMismatch, chromeTitleMatches(title, chromeMismatch.title) {
-            match = (chromeMismatch.index, chromeMismatch.bounds)
-        }
-        guard let match else { return .failure(.titleMismatch) }
-        let entry = windows[match.index]
-        guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
-              id != kCGNullWindowID else { return .failure(.invalidWindowID) }
-        guard entry[kCGWindowIsOnscreen as String] as? Bool == true,
-              (entry[kCGWindowAlpha as String] as? CGFloat ?? 0) > 0 else { return .failure(.notVisible) }
-        return .success(FocusedWindow(id: id, bounds: match.bounds))
-    }
-
-    private nonisolated static func chromeTitleMatches(_ axTitle: String, _ windowTitle: String) -> Bool {
-        // Chrome's AX title may append its brand and the active profile to the Window Server title.
-        let brand = " - Google Chrome"
-        guard axTitle.hasPrefix(windowTitle) else { return false }
-        var suffix = axTitle.dropFirst(windowTitle.count)
-        if !windowTitle.hasSuffix(brand) {
-            guard suffix.hasPrefix(brand) else { return false }
-            suffix = suffix.dropFirst(brand.count)
-            if suffix.isEmpty { return true }
-        }
-        return (suffix.hasPrefix(" - ") || suffix.hasPrefix(" \u{2013} ")) && !suffix.dropFirst(3).isEmpty
+        guard id != kCGNullWindowID else { return .failure(.invalidWindowID) }
+        guard let record, record[kCGWindowNumber as String] as? CGWindowID == id,
+              record[kCGWindowOwnerPID as String] as? pid_t == pid else { return .failure(.windowNotFound) }
+        guard record[kCGWindowIsOnscreen as String] as? Bool == true,
+              (record[kCGWindowAlpha as String] as? CGFloat ?? 0) > 0 else { return .failure(.notVisible) }
+        guard let dictionary = record[kCGWindowBounds as String] as? [String: Any],
+              let bounds = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
+              bounds.minX.isFinite, bounds.minY.isFinite, bounds.width.isFinite, bounds.height.isFinite,
+              bounds.width > 0, bounds.height > 0 else { return .failure(.unreadableWindow) }
+        return .success(FocusedWindow(id: id, bounds: bounds))
     }
 
     private nonisolated static func sameBounds(_ a: CGRect, _ b: CGRect) -> Bool {

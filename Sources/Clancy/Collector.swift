@@ -3,6 +3,7 @@ import ApplicationServices
 import Combine
 import CoreGraphics
 import Foundation
+import OSLog
 import ScreenCaptureKit
 import ServiceManagement
 import UniformTypeIdentifiers
@@ -28,6 +29,8 @@ final class Collector: ObservableObject {
     @Published private(set) var enabled: Bool
     @Published private(set) var saveImages: Bool
     @Published private(set) var status = "Starting"
+    @Published private(set) var captureWarningActive = false
+    @Published private(set) var lastCaptureWarning: CaptureWarning?
     @Published private(set) var permissions = CapturePermissions(screenRecording: false, accessibility: false)
     @Published private(set) var diagnostics = Diagnostics()
     @Published private(set) var archive: HistoryStore?
@@ -40,6 +43,8 @@ final class Collector: ObservableObject {
     private let sampler = WindowSampler()
     private var meter = LoadMeter()
     private var totals = Diagnostics()
+    private var captureHealth = CaptureHealth()
+    private let captureLog = Logger(subsystem: "ai.andysmith.clancy", category: "Capture")
     private var captureLoop: Task<Void, Never>?
     private var meterLoop: Task<Void, Never>?
     private var observers: [(NotificationCenter, NSObjectProtocol)] = []
@@ -48,6 +53,11 @@ final class Collector: ObservableObject {
     private var sleeping = false
     private var inactive = false
     private var lockNotice = false
+
+    struct CaptureWarning {
+        let issue: CaptureHealth.Issue
+        let date: Date
+    }
 
     private static let initialExclusions: Set<String> = [
         "com.apple.Passwords", "com.apple.keychainaccess", "com.agilebits.onepassword7",
@@ -70,7 +80,10 @@ final class Collector: ObservableObject {
         observe(workspace, NSWorkspace.didWakeNotification) { $0.sleeping = false; $0.invalidate() }
         observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { $0.inactive = true; $0.invalidate() }
         observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { $0.inactive = false; $0.invalidate() }
-        observe(workspace, NSWorkspace.didActivateApplicationNotification) { $0.invalidate() }
+        observe(workspace, NSWorkspace.didActivateApplicationNotification) {
+            $0.captureHealth.interrupt()
+            $0.invalidate()
+        }
         observe(.default, NSApplication.didBecomeActiveNotification) {
             $0.refreshLogin()
             $0.refreshPermissions()
@@ -104,6 +117,10 @@ final class Collector: ObservableObject {
         self.enabled = enabled
         defaults.set(enabled, forKey: Self.collectionEnabledKey)
         invalidate()
+        if !enabled {
+            captureHealth.pause()
+            updateCaptureWarning()
+        }
         status = enabled ? "Waiting for an active window" : "Paused"
     }
 
@@ -230,13 +247,14 @@ final class Collector: ObservableObject {
                 continue
             }
             guard let archive, archiveError == nil else {
-                setStatus("Archive unavailable")
+                reportCaptureFailure("Archive unavailable")
                 await delay(2)
                 continue
             }
             guard sessionAvailable() else {
                 if let episode { await finish(episode) }
                 episode = nil
+                captureHealth.interrupt()
                 setStatus("Waiting for an unlocked session")
                 await delay(1)
                 continue
@@ -245,10 +263,11 @@ final class Collector: ObservableObject {
             if let blocker = permissions.blocker {
                 if let episode { await finish(episode) }
                 episode = nil
-                setStatus(blocker)
+                reportCaptureFailure(blocker)
                 await delay(2)
                 continue
             }
+            recoverCapture()
 
             let token = generation
             let focus = await sampler.resolve(exclusions: exclusions)
@@ -264,11 +283,20 @@ final class Collector: ObservableObject {
             case let .excluded(name):
                 if let episode { await finish(episode) }
                 episode = nil
+                captureHealth.interrupt()
+                recoverCapture(bundleID: name)
                 setStatus("Excluded: \(name)")
-            case let .unavailable(reason):
+            case let .unavailable(reason, bundleID):
                 if let episode { await finish(episode) }
                 episode = nil
-                setStatus("Waiting for a window: \(reason.rawValue)")
+                guard valid(token) else { continue }
+                let message = "Waiting for a window: \(reason.rawValue)"
+                if let bundleID {
+                    reportCaptureFailure(message, bundleID: bundleID)
+                } else {
+                    captureHealth.interrupt()
+                    setStatus(message)
+                }
             }
             let stationary = episode?.policy.lastOCR.map { ProcessInfo.processInfo.systemUptime - $0 > 15 } ?? false
             await delay(conserve ? (stationary ? 1.5 : 0.8) : (stationary ? 0.9 : 0.35))
@@ -279,8 +307,11 @@ final class Collector: ObservableObject {
         var current = initial
         let token = current.generation
         do {
-            guard let image = try await sampler.capture(current.target, valid: { self.valid(token) }), valid(token) else {
+            let image = try await sampler.capture(current.target, valid: { self.valid(token) })
+            guard valid(token) else { return current }
+            guard let image else {
                 totals.skipped += 1
+                reportCaptureFailure("No frame from the focused window", bundleID: current.target.bundleID)
                 return current
             }
             let observed = Date()
@@ -289,6 +320,7 @@ final class Collector: ObservableObject {
             setStatus("Collecting: \(current.target.appName)")
             guard let signature = FrameSignature(image) else {
                 totals.skipped += 1
+                reportCaptureFailure("Window frame could not be inspected", bundleID: current.target.bundleID)
                 return current
             }
             let previous = current.previous
@@ -309,9 +341,16 @@ final class Collector: ObservableObject {
                         do {
                             try await archive.confirm(id: row, at: observed)
                             current.lastWritten = observed
-                        } catch { archiveError = error.localizedDescription }
+                        } catch {
+                            if valid(token) {
+                                archiveError = error.localizedDescription
+                                reportCaptureFailure("Could not update archive")
+                            }
+                            return current
+                        }
                     }
                 }
+                if action == .confirm, valid(token) { recoverCapture(bundleID: current.target.bundleID) }
                 return current
             }
             if let attempt = current.lastAttempt, now - attempt < 1 { return current }
@@ -324,7 +363,7 @@ final class Collector: ObservableObject {
             } catch {
                 totals.ocrSeconds += ProcessInfo.processInfo.systemUptime - now
                 totals.ocrFailures += 1
-                setStatus("OCR failed; retrying")
+                if valid(token) { reportCaptureFailure("OCR failed; retrying", bundleID: current.target.bundleID) }
                 return current
             }
             guard valid(token) else { return current }
@@ -338,11 +377,19 @@ final class Collector: ObservableObject {
                 current.lastConfirmed = nil
                 current.recognized = signature
                 current.policy.didRecognize(at: now)
-            } catch { archiveError = error.localizedDescription }
+                if valid(token) { recoverCapture(bundleID: current.target.bundleID) }
+            } catch {
+                archiveError = error.localizedDescription
+                if valid(token) { reportCaptureFailure("Could not write to archive") }
+            }
         } catch let error as SCStreamError where error.code == .userDeclined {
-            setStatus("ScreenCaptureKit denied Screen Recording access")
+            if valid(token) {
+                reportCaptureFailure("ScreenCaptureKit denied Screen Recording access", bundleID: current.target.bundleID)
+            }
         } catch {
-            setStatus("Window capture unavailable; retrying")
+            if valid(token) {
+                reportCaptureFailure("Window capture unavailable; retrying", bundleID: current.target.bundleID)
+            }
         }
         return current
     }
@@ -359,6 +406,25 @@ final class Collector: ObservableObject {
     }
 
     private func setStatus(_ value: String) { if status != value { status = value } }
+
+    private func reportCaptureFailure(_ reason: String, bundleID: String? = nil) {
+        setStatus(reason)
+        let issue = CaptureHealth.Issue(reason: reason, bundleID: bundleID)
+        guard captureHealth.report(issue, at: ProcessInfo.processInfo.systemUptime) else { return }
+        lastCaptureWarning = CaptureWarning(issue: issue, date: Date())
+        captureLog.error("Capture stalled: \(issue.message, privacy: .public)")
+        updateCaptureWarning()
+    }
+
+    private func recoverCapture(bundleID: String? = nil) {
+        captureHealth.recovered(bundleID: bundleID)
+        updateCaptureWarning()
+    }
+
+    private func updateCaptureWarning() {
+        let active = captureHealth.active != nil
+        if captureWarningActive != active { captureWarningActive = active }
+    }
 
     private func measure() async {
         var ticks = 0

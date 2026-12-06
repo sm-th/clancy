@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
@@ -20,7 +21,7 @@ struct ClancyApp: App {
         MenuBarExtra {
             StatusMenu(collector: delegate.collector)
         } label: {
-            Image(systemName: "text.viewfinder").accessibilityLabel("Clancy")
+            CaptureMenuLabel(collector: delegate.collector)
         }
         Window("Clancy History", id: "history") {
             HistoryView(collector: delegate.collector)
@@ -37,6 +38,17 @@ struct ClancyApp: App {
         }
         .defaultSize(width: 500, height: 360)
         .defaultLaunchBehavior(.suppressed)
+    }
+}
+
+private struct CaptureMenuLabel: View {
+    let collector: Collector
+    @State private var hasWarning = false
+
+    var body: some View {
+        Image(systemName: hasWarning ? "exclamationmark.triangle" : "text.viewfinder")
+            .accessibilityLabel(hasWarning ? "Clancy: capture warning" : "Clancy")
+            .onReceive(collector.$captureWarningActive.removeDuplicates()) { hasWarning = $0 }
     }
 }
 
@@ -202,6 +214,15 @@ private struct DiagnosticsView: View {
             }
             Section("Capture and OCR") {
                 LabeledContent("Status", value: collector.status)
+                if let warning = collector.lastCaptureWarning {
+                    LabeledContent("Last warning") {
+                        VStack(alignment: .trailing) {
+                            Text(warning.issue.message).textSelection(.enabled)
+                            Text(warning.date, format: .dateTime.hour().minute().second())
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
                 LabeledContent("Screenshots inspected", value: d.samples.formatted())
                 LabeledContent("Collection enabled", value: collector.enabled ? "Yes" : "No")
                 LabeledContent("Samples skipped before OCR", value: d.skipped.formatted())

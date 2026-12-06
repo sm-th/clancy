@@ -211,7 +211,7 @@ actor HistoryStore {
         let path = url.path
         let operation = "Preparing history directory"
         var info = stat()
-        if Darwin.stat(path, &info) == 0 {
+        if fstatat(AT_FDCWD, path, &info, 0) == 0 {
             guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {
                 throw HistoryStoreError.storage(operation: operation, code: ENOTDIR)
             }
@@ -228,7 +228,7 @@ actor HistoryStore {
             guard code == EEXIST else {
                 throw HistoryStoreError.storage(operation: operation, code: code)
             }
-            guard Darwin.stat(path, &info) == 0 else {
+            guard fstatat(AT_FDCWD, path, &info, 0) == 0 else {
                 throw HistoryStoreError.storage(operation: operation, code: errno)
             }
             guard (info.st_mode & mode_t(S_IFMT)) == mode_t(S_IFDIR) else {

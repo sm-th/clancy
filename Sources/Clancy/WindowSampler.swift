@@ -206,7 +206,7 @@ final class WindowSampler {
               AXUIElementCopyMultipleAttributeValues(window, names, [], &attributes) == .success,
               let values = attributes as? [AnyObject], values.count == 4,
               CFGetTypeID(values[0]) == AXValueGetTypeID(), CFGetTypeID(values[1]) == AXValueGetTypeID(),
-              CFGetTypeID(values[3]) == CFBooleanGetTypeID(), !CFBooleanGetValue(values[3] as! CFBoolean) else {
+              CFGetTypeID(values[3]) == CFBooleanGetTypeID(), !CFBooleanGetValue((values[3] as! CFBoolean)) else {
             return nil
         }
 

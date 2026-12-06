@@ -8,6 +8,7 @@ import subprocess
 import sys
 import tempfile
 import time
+from urllib.error import HTTPError
 from urllib.request import Request, urlopen
 
 
@@ -25,8 +26,12 @@ def exercise(watcher: Path, work: Path) -> None:
     def request(path: str, data=None):
         body = None if data is None else json.dumps(data).encode()
         req = Request(f"http://127.0.0.1:{port}/api/0/{path}", data=body, headers={"Content-Type": "application/json"})
-        with urlopen(req, timeout=3) as response:
-            return json.load(response)
+        try:
+            with urlopen(req, timeout=3) as response:
+                return json.load(response)
+        except HTTPError as error:
+            details = error.read(4_096).decode(errors="replace")
+            raise RuntimeError(f"ActivityWatch HTTP {error.code} for {path}: {details}") from error
 
     db = sqlite3.connect(archive)
     db.executescript("""

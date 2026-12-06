@@ -27,27 +27,7 @@ By default, Clancy saves only recognized text and window metadata. Enable **Save
 
 ## Optional ActivityWatch watcher
 
-Clancy does not require ActivityWatch and does not connect to it. On the Mac where you use Clancy, install and open Clancy 0.1.8 or newer once to prepare the archive. Download `aw-watcher-clancy-macOS-arm64.zip` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest) and extract it. Do not run the installer on a different machine or with `sudo`.
-
-From the extracted directory:
-
-```sh
-# Optional: import once and exit.
-./aw-watcher-clancy --once
-
-# Or install a per-user launch agent for continuous catch-up.
-bash install.sh
-```
-
-The watcher reads the archive without modifying it and sends all retained OCR text, including existing history, to `http://127.0.0.1:5600` in a separate `aw-watcher-clancy_<hostname>` bucket (`app.clancy.ocr`). It never transfers JPEGs and does not change the existing window, browser, or AFK buckets. Nothing in the Clancy DMG installs or runs the watcher. No extra capture permissions, Python, or Homebrew are required to run the release.
-
-The watcher sends new observations after Clancy closes them. An event starts at the first captured time; a span ends at the last confirmed capture. A single capture uses a one-second visual marker and carries `single_capture: true` and `confirmed_seconds: 0`. Agents can query this bucket alongside the normal ActivityWatch timeline without counting OCR events as time spent.
-
-Read the OCR bucket with `GET /api/0/buckets/<bucket_id>/events?start=<rfc3339>&end=<rfc3339>`. Each event's data includes `source_id`, `captured_at`, `last_confirmed_at`, `confirmed_seconds`, `single_capture`, `app`, `bundle_id`, and `text`. Match by hostname and time against existing window and browser events. Use `captured_at` for the original instant even if ActivityWatch clips the event to the requested range.
-
-If ActivityWatch uses another local port, pass `--port PORT` to either command. If the ActivityWatch hostname needs to match an existing bucket on that machine, set `--hostname NAME`. For an ActivityWatch Rust server with API-key authentication enabled, put the key in `~/Library/Application Support/aw-watcher-clancy/api-key` with mode `0600`, or supply `AW_API_KEY` for a manual run. Do not put the key in command arguments. The log for the background watcher is `~/Library/Application Support/aw-watcher-clancy/watcher.log`.
-
-To stop and remove the background watcher, run `bash install.sh --uninstall`. This does not erase either archive. Deleting a reading in Clancy does not remove the copy already sent to ActivityWatch; it can be deleted from the separate OCR bucket there. OCR can contain secrets and is included in ActivityWatch exports. Restrict the date range and contents sent to external agents.
+Clancy does not require ActivityWatch or connect to it. To import Clancy OCR text into ActivityWatch without updating Clancy, see the separate [aw-watcher-clancy](https://github.com/sm-th/aw-watcher-clancy) project.
 
 ## Check the overhead
 
@@ -57,4 +37,4 @@ Compare collection enabled versus paused, on battery, with the same foreground a
 
 ## Publish a release
 
-Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag (for example, `v0.1.8`). GitHub Actions runs tests against ActivityWatch, checks the mounted disk image, and publishes the Clancy DMG, optional watcher ZIP, and their SHA-256 checksums.
+Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag. GitHub Actions runs the tests, checks the mounted disk image, and publishes the Clancy DMG and its SHA-256 checksum.

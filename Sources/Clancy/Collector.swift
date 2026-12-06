@@ -81,21 +81,13 @@ final class Collector: ObservableObject {
         meterLoop = Task { [weak self] in await self?.measure() }
     }
 
-    func stop() async {
-        captureLoop?.cancel()
-        meterLoop?.cancel()
-        // Drain the capture task, which finalizes its last row after any in-flight write.
-        await captureLoop?.value
-    }
-
     func openArchive() {
         guard archive == nil || archiveError != nil else { return }
         invalidate()
         do {
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                       appropriateFor: nil, create: true)
-            archive = try HistoryStore(url: support.appendingPathComponent("Clancy/history.sqlite3"),
-                                       recoverInterruptedObservation: true)
+            archive = try HistoryStore(url: support.appendingPathComponent("Clancy/history.sqlite3"))
             archiveError = nil
         } catch {
             archiveError = error.localizedDescription
@@ -221,11 +213,6 @@ final class Collector: ObservableObject {
         var lastWritten = Date.distantPast
         var lastConfirmed: Date?
         var lastAttempt: TimeInterval?
-
-        var pendingConfirmation: Date? {
-            guard let lastConfirmed, lastConfirmed > lastWritten else { return nil }
-            return lastConfirmed
-        }
     }
 
     private func collect() async {
@@ -243,8 +230,6 @@ final class Collector: ObservableObject {
                 continue
             }
             guard let archive, archiveError == nil else {
-                if let episode { await finish(episode) }
-                episode = nil
                 setStatus("Archive unavailable")
                 await delay(2)
                 continue
@@ -288,7 +273,6 @@ final class Collector: ObservableObject {
             let stationary = episode?.policy.lastOCR.map { ProcessInfo.processInfo.systemUptime - $0 > 15 } ?? false
             await delay(conserve ? (stationary ? 1.5 : 0.8) : (stationary ? 0.9 : 0.35))
         }
-        if let episode { await finish(episode) }
     }
 
     private func sample(_ initial: Episode, in archive: HistoryStore) async -> Episode {
@@ -320,11 +304,11 @@ final class Collector: ObservableObject {
                 totals.skipped += 1
                 if action == .confirm, let recognized = current.recognized, signature.samePreview(as: recognized),
                    let row = current.row {
-                    current.lastConfirmed = max(observed, current.lastConfirmed ?? observed)
-                    if let confirmed = current.pendingConfirmation, confirmed.timeIntervalSince(current.lastWritten) >= 15 {
+                    current.lastConfirmed = observed
+                    if observed.timeIntervalSince(current.lastWritten) >= 15 {
                         do {
-                            try await archive.confirm(id: row, at: confirmed)
-                            current.lastWritten = confirmed
+                            try await archive.confirm(id: row, at: observed)
+                            current.lastWritten = observed
                         } catch { archiveError = error.localizedDescription }
                     }
                 }
@@ -347,8 +331,7 @@ final class Collector: ObservableObject {
             do {
                 let id = try await archive.record(episode: current.id, appName: current.target.appName,
                                                   bundleID: current.target.bundleID, text: text, at: observed,
-                                                  image: saveImages ? image : nil,
-                                                  previousLastConfirmed: current.pendingConfirmation)
+                                                  image: saveImages ? image : nil)
                 if id != 0, id != current.row { totals.recorded += 1 }
                 current.row = id == 0 ? nil : id
                 current.lastWritten = observed
@@ -365,8 +348,9 @@ final class Collector: ObservableObject {
     }
 
     private func finish(_ episode: Episode) async {
-        guard let archive, let row = episode.row else { return }
-        do { try await archive.finish(id: row, at: episode.pendingConfirmation) }
+        guard let archive, archiveError == nil, let row = episode.row,
+              let confirmed = episode.lastConfirmed, confirmed > episode.lastWritten else { return }
+        do { try await archive.confirm(id: row, at: confirmed) }
         catch { archiveError = error.localizedDescription }
     }
 

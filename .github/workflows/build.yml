@@ -27,22 +27,11 @@ jobs:
         run: swift test --arch arm64
       - name: Build and package
         run: /bin/bash scripts/package.sh
-      - uses: actions/setup-python@6d4fd22b20465ccc0f7354476588e8df7c9ca0e0 # v7.1.0
-        with:
-          python-version: '3.13'
-      - name: Test packaged watcher against ActivityWatch
-        run: |
-          python3 -m venv "$RUNNER_TEMP/clancy-aw-venv"
-          "$RUNNER_TEMP/clancy-aw-venv/bin/python" -m pip install 'aw-server==0.12.0'
-          ditto -x -k dist/aw-watcher-clancy-macOS-arm64.zip "$RUNNER_TEMP"
-          "$RUNNER_TEMP/clancy-aw-venv/bin/python" scripts/test-activitywatch.py \
-              "$RUNNER_TEMP/aw-watcher-clancy/aw-watcher-clancy"
       - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: Clancy-macOS-arm64
           path: |
             dist/Clancy-macOS-arm64.dmg
-            dist/aw-watcher-clancy-macOS-arm64.zip
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
@@ -61,6 +50,6 @@ jobs:
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Clancy-macOS-arm64
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" Clancy-macOS-arm64.dmg aw-watcher-clancy-macOS-arm64.zip SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" Clancy-macOS-arm64.dmg SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Clancy $GITHUB_REF_NAME" \
-            --notes 'Requires macOS 15 or later on Apple Silicon. The DMG installs Clancy. The separate optional watcher ZIP copies finalized OCR observations into local ActivityWatch; see the README before opting in. Binaries are ad-hoc signed and are not notarized.'
+            --notes 'Requires macOS 15 or later on Apple Silicon. Open the disk image and drag Clancy into Applications. The app is ad-hoc signed and is not notarized.'

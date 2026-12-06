@@ -41,6 +41,24 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(history.last?.lastSeen, start.addingTimeInterval(5))
     }
 
+    func testConfirmationCanAdvanceAnOlderReadingAfterReopen() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("history.sqlite3")
+        let start = Date(timeIntervalSince1970: 1_700_000_000)
+        let id = try await writeObservation(at: url, when: start, text: "Older observation")
+        let newerID = try await writeObservation(at: url, when: start.addingTimeInterval(10), text: "Newer observation")
+
+        let store = try HistoryStore(url: url)
+        let confirmed = start.addingTimeInterval(15)
+        try await store.confirm(id: id, at: confirmed)
+        try await store.confirm(id: id, at: start.addingTimeInterval(5))
+        let history = try await store.recent(query: "")
+        XCTAssertEqual(history.map(\.id), [id, newerID])
+        XCTAssertEqual(history.first?.firstSeen, start)
+        XCTAssertEqual(history.first?.lastSeen, confirmed)
+    }
+
     private func temporaryDirectory() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: false)

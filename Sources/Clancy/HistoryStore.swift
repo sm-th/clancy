@@ -37,9 +37,9 @@ actor HistoryStore {
     let url: URL
     private let connection: Connection
     private let previewLimit: Int64
-    private var tail: (episode: UUID, id: Int64, normalized: String?)?
+    private var tail: (episode: UUID, id: Int64, normalized: String)?
 
-    init(url: URL, previewLimit: Int64 = 1_000, recoverInterruptedObservation: Bool = false) throws {
+    init(url: URL, previewLimit: Int64 = 1_000) throws {
         let path = url.path
         guard url.isFileURL, !path.isEmpty, !path.utf8.contains(0) else {
             throw HistoryStoreError.invalidLocation
@@ -47,31 +47,26 @@ actor HistoryStore {
         try Self.prepareDirectory(url.deletingLastPathComponent())
         try Self.prepareFiles(at: path)
         let connection = try Connection(path: path)
-        try connection.configure(recoverInterruptedObservation: recoverInterruptedObservation)
+        try connection.configure()
         self.connection = connection
         self.previewLimit = max(0, previewLimit)
         self.url = url
     }
 
     func record(episode: UUID, appName: String, bundleID: String, text: String, at: Date,
-                image: CGImage? = nil, previousLastConfirmed: Date? = nil) throws -> Int64 {
+                image: CGImage? = nil) throws -> Int64 {
         let normalized = Self.normalized(text)
-        if image == nil, let tail, tail.episode == episode, let previous = tail.normalized,
-           previous.utf8.elementsEqual(normalized.utf8) {
-            let confirmed = max(at, previousLastConfirmed ?? at)
-            if try updateConfirmation(id: tail.id, at: confirmed) { return tail.id }
+        if image == nil, let tail, tail.episode == episode, tail.normalized.utf8.elementsEqual(normalized.utf8) {
+            try confirm(id: tail.id, at: at)
+            return tail.id
         }
 
+        // End the previous interval even if this observation cannot be saved.
+        tail = nil
         let jpeg = image.flatMap(FrameJPEG.encode)
-        guard !normalized.isEmpty || jpeg != nil else {
-            if let tail { try finish(id: tail.id, at: previousLastConfirmed) }
-            return 0
-        }
+        guard !normalized.isEmpty || jpeg != nil else { return 0 }
         let operation = "Recording history"
         let id = try connection.transaction {
-            if let tail, let previousLastConfirmed {
-                _ = try updateConfirmation(id: tail.id, at: previousLastConfirmed)
-            }
             let id = try connection.statement("""
                 INSERT INTO readings (app_name, bundle_id, text, first_seen, last_seen)
                 VALUES (?1, ?2, ?3, ?4, ?4)
@@ -93,14 +88,9 @@ actor HistoryStore {
                 }
             }
             if jpeg != nil, id > previewLimit { try expirePreviews() }
-            // Replacing the singleton tip publishes the old row in the same commit as its last confirmation.
-            try connection.statement("UPDATE clancy_archive SET open_reading_id = ?1 WHERE singleton = 1", operation) { statement in
-                try Connection.check(sqlite3_bind_int64(statement, 1, id), operation)
-                try Connection.finish(statement, operation)
-            }
             return id
         }
-        tail = (episode, id, image == nil ? normalized : nil)
+        if image == nil, !normalized.isEmpty { tail = (episode, id, normalized) }
         return id
     }
 
@@ -136,33 +126,13 @@ actor HistoryStore {
     }
 
     func confirm(id: Int64, at: Date) throws {
-        _ = try updateConfirmation(id: id, at: at)
-    }
-
-    func finish(id: Int64, at: Date?) throws {
-        let operation = "Finalizing history"
-        try connection.transaction {
-            if let at { _ = try updateConfirmation(id: id, at: at) }
-            try connection.statement("""
-                UPDATE clancy_archive SET open_reading_id = NULL WHERE singleton = 1 AND open_reading_id = ?1
-                """, operation) { statement in
-                try Connection.check(sqlite3_bind_int64(statement, 1, id), operation)
-                try Connection.finish(statement, operation)
-            }
-        }
-        if tail?.id == id { tail = nil }
-    }
-
-    private func updateConfirmation(id: Int64, at: Date) throws -> Bool {
         let operation = "Confirming history"
-        return try connection.statement("""
-            UPDATE readings SET last_seen = max(last_seen, ?1)
-            WHERE id = ?2 AND id = (SELECT open_reading_id FROM clancy_archive WHERE singleton = 1)
+        try connection.statement("""
+            UPDATE readings SET last_seen = ?1 WHERE id = ?2 AND last_seen < ?1
             """, operation) { statement in
             try Connection.check(sqlite3_bind_double(statement, 1, at.timeIntervalSince1970), operation)
             try Connection.check(sqlite3_bind_int64(statement, 2, id), operation)
             try Connection.finish(statement, operation)
-            return sqlite3_changes(connection.handle) != 0
         }
     }
 
@@ -363,7 +333,7 @@ private final class Connection {
         handle = opened
     }
 
-    func configure(recoverInterruptedObservation: Bool) throws {
+    func configure() throws {
         try Self.check(sqlite3_busy_timeout(handle, 5_000), "Setting history busy timeout")
         let operation = "Enabling history journal"
         let wal = try statement("PRAGMA journal_mode = WAL", operation) { statement in
@@ -403,27 +373,7 @@ private final class Connection {
                 CREATE TRIGGER IF NOT EXISTS readings_delete AFTER DELETE ON readings BEGIN
                     INSERT INTO readings_fts(readings_fts, rowid, text) VALUES ('delete', old.id, old.text);
                 END;
-                CREATE TABLE IF NOT EXISTS clancy_archive (
-                    singleton INTEGER PRIMARY KEY CHECK (singleton = 1),
-                    archive_id TEXT NOT NULL,
-                    open_reading_id INTEGER REFERENCES readings(id) ON DELETE SET NULL
-                );
-                INSERT INTO clancy_archive (singleton, archive_id)
-                    SELECT 1, lower(hex(randomblob(16))) WHERE NOT EXISTS (SELECT 1 FROM clancy_archive);
-                CREATE VIEW IF NOT EXISTS clancy_archive_v1 AS
-                    SELECT archive_id FROM clancy_archive;
-                CREATE VIEW IF NOT EXISTS clancy_export_v1 AS
-                    SELECT a.archive_id, r.id, r.app_name, r.bundle_id, r.text, r.first_seen, r.last_seen
-                    FROM clancy_archive AS a CROSS JOIN readings AS r
-                    WHERE a.singleton = 1 AND r.id IS NOT a.open_reading_id AND r.text <> '';
                 """, "Initializing history")
-            // Only the collector opts in on startup. Other connections must not publish a live tip.
-            if recoverInterruptedObservation {
-                try execute("""
-                    UPDATE clancy_archive SET open_reading_id = NULL
-                    WHERE singleton = 1 AND open_reading_id IS NOT NULL
-                    """, "Recovering interrupted history")
-            }
         }
     }
 

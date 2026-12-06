@@ -87,7 +87,7 @@ actor HistoryStore {
                     }
                 }
             }
-            if id > previewLimit { try expirePreviews(through: id - previewLimit) }
+            if jpeg != nil, id > previewLimit { try expirePreviews() }
             return id
         }
         if image == nil, !normalized.isEmpty { tail = (episode, id, normalized) }
@@ -103,15 +103,23 @@ actor HistoryStore {
         }
     }
 
-    private func expirePreviews(through id: Int64) throws {
+    private func expirePreviews() throws {
         let operation = "Expiring old window images"
+        let cutoff = try connection.statement("""
+            SELECT reading_id FROM previews ORDER BY reading_id DESC LIMIT 1 OFFSET ?1
+            """, operation) { statement -> Int64? in
+            try Connection.check(sqlite3_bind_int64(statement, 1, previewLimit), operation)
+            guard try Connection.next(statement, operation) else { return nil }
+            return sqlite3_column_int64(statement, 0)
+        }
+        guard let cutoff else { return }
         // Image-only entries are no longer useful without their image.
         for sql in [
             "DELETE FROM readings WHERE id IN (SELECT reading_id FROM previews WHERE reading_id <= ?1) AND text = ''",
             "DELETE FROM previews WHERE reading_id <= ?1",
         ] {
             try connection.statement(sql, operation) { statement in
-                try Connection.check(sqlite3_bind_int64(statement, 1, id), operation)
+                try Connection.check(sqlite3_bind_int64(statement, 1, cutoff), operation)
                 try Connection.finish(statement, operation)
             }
         }

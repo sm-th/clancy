@@ -33,6 +33,37 @@ final class WindowSamplerTests: XCTestCase {
         XCTAssertEqual(result, .failure(.ambiguous))
     }
 
+    func testChromeChoosesTheExactTitleOverAnOverlappingSuffixMatch() throws {
+        let title = "Example Domain - Google Chrome"
+        let exact = window(101, title: title)
+        let suffixMatch = window(102, title: "Example Domain")
+        for windows in [[exact, suffixMatch], [suffixMatch, exact]] {
+            let result = WindowSampler.matchFocusedWindow(pid: 42, bundleID: chrome, bounds: bounds,
+                                                          title: title, windows: windows)
+            XCTAssertEqual(try result.get().id, 101)
+        }
+    }
+
+    func testChromeDoesNotUseASuffixMatchWhenAnotherWindowSharesTheBounds() {
+        let suffixMatch = window(101, title: "Example Domain")
+        for otherVisible in [true, false] {
+            let other = window(102, title: "Another Page", visible: otherVisible)
+            for windows in [[other, suffixMatch], [suffixMatch, other]] {
+                let result = WindowSampler.matchFocusedWindow(pid: 42, bundleID: chrome, bounds: bounds,
+                                                              title: "Example Domain - Google Chrome", windows: windows)
+                XCTAssertEqual(result, .failure(.ambiguous))
+            }
+        }
+    }
+
+    func testChromeDoesNotReplaceAnOffscreenExactMatchWithAnOnscreenSuffixMatch() {
+        let title = "Example Domain - Google Chrome"
+        let windows = [window(101, title: "Example Domain"), window(102, title: title, visible: false)]
+        let result = WindowSampler.matchFocusedWindow(pid: 42, bundleID: chrome, bounds: bounds,
+                                                      title: title, windows: windows)
+        XCTAssertEqual(result, .failure(.notVisible))
+    }
+
     func testMatchingTitlesDoNotOverrideProcessBoundsOrVisibility() {
         let title = "Example Domain"
         let otherWindows = [window(101, title: title, pid: 43),

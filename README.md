@@ -4,7 +4,7 @@ Clancy collects searchable text from your active window on macOS 15 or newer (Ap
 
 ## Try a build
 
-Download `Clancy-macOS-arm64.zip` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest). Extract it and move `Clancy.app` to Applications. The CI bundle is ad-hoc signed, not notarized. If macOS blocks a build you trust, use **System Settings > Privacy & Security > Open Anyway**. Do not disable Gatekeeper globally.
+Download `Clancy-macOS-arm64.dmg` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest). Open the disk image and drag `Clancy.app` onto the Applications shortcut. The app is ad-hoc signed, not notarized. If macOS blocks a build you trust, use **System Settings > Privacy & Security > Open Anyway**. Do not disable Gatekeeper globally.
 
 From the menu bar, grant **Screen Recording** and **Accessibility**, then select **Enable Collection**. Enable **Launch at Login** if you want collection to continue after logging in again. Pause persists. Capture stops while locked or asleep and resumes only when collection is still enabled. Apps on the exclusion list are skipped; an unidentified window is never replaced by a display capture. Use **Excluded Apps** to add apps with sensitive content. Clancy does not identify passwords displayed inside other apps.
 
@@ -18,4 +18,4 @@ Compare collection enabled versus paused, on battery, with the same foreground a
 
 ## Publish a release
 
-Set the version in `Resources/Info.plist`, then push a matching `v` tag (for example, `v0.1.0`). GitHub Actions runs the tests and publishes the macOS ZIP and its SHA-256 checksum only after the build succeeds.
+Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag (for example, `v0.1.1`). GitHub Actions runs the tests, checks the mounted disk image, and publishes the DMG and its SHA-256 checksum.

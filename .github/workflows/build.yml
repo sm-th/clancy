@@ -31,7 +31,7 @@ jobs:
         with:
           name: Clancy-macOS-arm64
           path: |
-            dist/Clancy-macOS-arm64.zip
+            dist/Clancy-macOS-arm64.dmg
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
@@ -50,6 +50,6 @@ jobs:
         run: |
           gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Clancy-macOS-arm64
           sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" Clancy-macOS-arm64.zip SHA256SUMS \
+          gh release create "$GITHUB_REF_NAME" Clancy-macOS-arm64.dmg SHA256SUMS \
             --repo "$GITHUB_REPOSITORY" --verify-tag --title "Clancy $GITHUB_REF_NAME" \
-            --notes 'Requires macOS 15 or later on Apple Silicon. Extract the ZIP to get Clancy.app. The bundle is ad-hoc signed and is not notarized.'
+            --notes 'Requires macOS 15 or later on Apple Silicon. Open the disk image and drag Clancy into Applications. The app is ad-hoc signed and is not notarized.'

@@ -4,7 +4,7 @@ Clancy collects searchable text from your active window on macOS 15 or newer (Ap
 
 ## Try a build
 
-Download the `Clancy-macOS-arm64` artifact from a successful GitHub Actions run. Extract `Clancy-macOS-arm64.zip` and move `Clancy.app` to Applications. The CI bundle is ad-hoc signed, not notarized. If macOS blocks a build you trust, use **System Settings > Privacy & Security > Open Anyway**. Do not disable Gatekeeper globally.
+Download `Clancy-macOS-arm64.zip` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest). Extract it and move `Clancy.app` to Applications. The CI bundle is ad-hoc signed, not notarized. If macOS blocks a build you trust, use **System Settings > Privacy & Security > Open Anyway**. Do not disable Gatekeeper globally.
 
 From the menu bar, grant **Screen Recording** and **Accessibility**, then select **Enable Collection**. Enable **Launch at Login** if you want collection to continue after logging in again. Pause persists. Capture stops while locked or asleep and resumes only when collection is still enabled. Apps on the exclusion list are skipped; an unidentified window is never replaced by a display capture. Use **Excluded Apps** to add apps with sensitive content. Clancy does not identify passwords displayed inside other apps.
 
@@ -15,3 +15,7 @@ From the menu bar, grant **Screen Recording** and **Accessibility**, then select
 Open **Diagnostics** for a recent sample of Clancy's own CPU use (100% is one core), resident memory, OCR rate and latency, and on-disk archive size including WAL and SHM. Battery percentage and Low Power Mode refer to the whole Mac, not the energy attributable to Clancy. The menu shows a brief CPU and OCR-rate summary.
 
 Compare collection enabled versus paused, on battery, with the same foreground app and brightness. Keep Diagnostics closed while collecting the comparison; check both Clancy and WindowServer in Activity Monitor. Static reading should cause far fewer OCR attempts than scrolling, an extended scroll should capture intermediate and final text, and switching to an excluded app or locking the Mac should stop capture. Verify that History still works after relaunch. CI runs scheduling and archive tests; actual capture and energy observations need a logged-in Mac with permissions.
+
+## Publish a release
+
+Set the version in `Resources/Info.plist`, then push a matching `v` tag (for example, `v0.1.0`). GitHub Actions runs the tests and publishes the macOS ZIP and its SHA-256 checksum only after the build succeeds.

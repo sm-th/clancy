@@ -88,7 +88,9 @@ final class Collector: ObservableObject {
         await captureLoop?.value
     }
 
-    private func openArchive() {
+    func openArchive() {
+        guard archive == nil || archiveError != nil else { return }
+        invalidate()
         do {
             let support = try FileManager.default.url(for: .applicationSupportDirectory, in: .userDomainMask,
                                                       appropriateFor: nil, create: true)

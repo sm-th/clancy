@@ -33,7 +33,7 @@ Clancy does not require ActivityWatch or connect to it. To import Clancy OCR tex
 
 Open **Diagnostics** for the capture status, a recent sample of Clancy's own CPU use (100% is one core), resident memory, OCR rate and latency, and on-disk archive size including WAL and SHM. Battery percentage and Low Power Mode refer to the whole Mac, not the energy attributable to Clancy. The menu does not refresh these metrics while you use it.
 
-If Clancy cannot identify the active window, **Status** gives the reason without including window titles. Chrome can report its browser and profile suffix only through Accessibility; Clancy accounts for that difference while still requiring an unambiguous window from the same process.
+If Clancy cannot identify the active window, **Status** gives the reason without including window titles. Chrome can report its browser and profile suffix only through Accessibility. Clancy accepts the suffix difference only when there is exactly one window with the same process and bounds, counting offscreen windows too.
 
 Compare collection enabled versus paused, on battery, with the same foreground app and brightness. Keep Diagnostics closed while collecting the comparison; check both Clancy and WindowServer in Activity Monitor. Static reading should cause far fewer OCR attempts than scrolling, an extended scroll should capture intermediate and final text, and switching to an excluded app or locking the Mac should stop capture. Verify that History still works after relaunch. CI runs scheduling and archive tests; actual capture and energy observations need a logged-in Mac with permissions.
 

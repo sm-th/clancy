@@ -245,10 +245,10 @@ final class WindowSampler {
         // AX has no public window ID. Include offscreen candidates in ambiguity checks so
         // an offscreen focused window cannot silently be replaced by an onscreen sibling.
         var boundsMatches = 0
-        var match: FocusedWindow?
+        var match: (index: Int, bounds: CGRect)?
+        var chromeMismatch: (index: Int, bounds: CGRect, title: String)?
         var titleAgrees = false
-        var visible = false
-        for entry in windows {
+        for (index, entry) in windows.enumerated() {
             guard entry[kCGWindowOwnerPID as String] as? pid_t == pid,
                   let dictionary = entry[kCGWindowBounds as String] as? [String: Any],
                   let rect = CGRect(dictionaryRepresentation: dictionary as CFDictionary),
@@ -256,22 +256,31 @@ final class WindowSampler {
             boundsMatches += 1
             if let title, !title.isEmpty,
                let candidate = entry[kCGWindowName as String] as? String, !candidate.isEmpty {
-                guard candidate == title ||
-                    (bundleID == "com.google.Chrome" && chromeTitleMatches(title, candidate)) else { continue }
+                if candidate != title {
+                    if boundsMatches == 1 && bundleID == "com.google.Chrome" {
+                        chromeMismatch = (index, rect, candidate)
+                    }
+                    continue
+                }
                 titleAgrees = true
             }
             // Missing titles cannot disambiguate two otherwise plausible candidates.
             guard match == nil else { return .failure(.ambiguous) }
-            guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
-                  id != kCGNullWindowID else { return .failure(.invalidWindowID) }
-            match = FocusedWindow(id: id, bounds: rect)
-            visible = entry[kCGWindowIsOnscreen as String] as? Bool == true &&
-                (entry[kCGWindowAlpha as String] as? CGFloat ?? 0) > 0
+            match = (index, rect)
         }
         guard boundsMatches > 0 else { return .failure(.noMatchingBounds) }
-        guard let match else { return .failure(.titleMismatch) }
+        // A title with Chrome's suffix removed is not evidence for choosing among siblings.
         guard boundsMatches == 1 || titleAgrees else { return .failure(.ambiguous) }
-        return visible ? .success(match) : .failure(.notVisible)
+        if match == nil, let title, let chromeMismatch, chromeTitleMatches(title, chromeMismatch.title) {
+            match = (chromeMismatch.index, chromeMismatch.bounds)
+        }
+        guard let match else { return .failure(.titleMismatch) }
+        let entry = windows[match.index]
+        guard let id = entry[kCGWindowNumber as String] as? CGWindowID,
+              id != kCGNullWindowID else { return .failure(.invalidWindowID) }
+        guard entry[kCGWindowIsOnscreen as String] as? Bool == true,
+              (entry[kCGWindowAlpha as String] as? CGFloat ?? 0) > 0 else { return .failure(.notVisible) }
+        return .success(FocusedWindow(id: id, bounds: match.bounds))
     }
 
     private nonisolated static func chromeTitleMatches(_ axTitle: String, _ windowTitle: String) -> Bool {

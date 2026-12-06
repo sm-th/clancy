@@ -27,7 +27,7 @@ By default, Clancy saves only recognized text and window metadata. Enable **Save
 
 ## Optional ActivityWatch watcher
 
-Clancy does not require ActivityWatch and does not connect to it. On the Mac where you use Clancy, install and open Clancy 0.1.7 or newer once to prepare the archive. Download `aw-watcher-clancy-macOS-arm64.zip` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest) and extract it. Do not run the installer on a different machine or with `sudo`.
+Clancy does not require ActivityWatch and does not connect to it. On the Mac where you use Clancy, install and open Clancy 0.1.8 or newer once to prepare the archive. Download `aw-watcher-clancy-macOS-arm64.zip` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest) and extract it. Do not run the installer on a different machine or with `sudo`.
 
 From the extracted directory:
 
@@ -57,4 +57,4 @@ Compare collection enabled versus paused, on battery, with the same foreground a
 
 ## Publish a release
 
-Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag (for example, `v0.1.7`). GitHub Actions runs tests against ActivityWatch, checks the mounted disk image, and publishes the Clancy DMG, optional watcher ZIP, and their SHA-256 checksums.
+Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag (for example, `v0.1.8`). GitHub Actions runs tests against ActivityWatch, checks the mounted disk image, and publishes the Clancy DMG, optional watcher ZIP, and their SHA-256 checksums.

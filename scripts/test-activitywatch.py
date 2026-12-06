@@ -55,10 +55,20 @@ def exercise(watcher: Path, work: Path) -> None:
     failed = subprocess.run(args, env=env, timeout=15, capture_output=True)
     assert failed.returncode != 0, "An offline server must not be treated as successful delivery"
 
-    server_binary = Path(sys.executable).with_name("aw-server")
+    # The upstream SQLite storage opens its connection on the startup thread.
+    # Serve the real ActivityWatch application on that thread for this test.
+    serve = """
+import sys
+from aw_datastore import get_storage_methods
+from aw_server.server import create_app
+
+host = "127.0.0.1"
+app = create_app(host, testing=True, storage_method=get_storage_methods()["sqlite"])
+app.run(host=host, port=int(sys.argv[1]), threaded=False, debug=False, use_reloader=False)
+"""
     with (work / "server.log").open("w+") as logs:
         server = subprocess.Popen(
-            [server_binary, "--testing", "--storage", "sqlite", "--host", "127.0.0.1", "--port", str(port)],
+            [sys.executable, "-c", serve, str(port)],
             cwd=work, env=env, stdout=logs, stderr=subprocess.STDOUT,
         )
         try:
@@ -76,12 +86,10 @@ def exercise(watcher: Path, work: Path) -> None:
 
             bucket = f"buckets/aw-watcher-clancy_{host}"
             events = f"{bucket}/events"
-            request(bucket, {"hostname": host, "type": "app.clancy.ocr", "client": "aw-watcher-clancy"})
             window_bucket = f"buckets/aw-watcher-window_{host}"
             request(window_bucket, {"hostname": host, "type": "currentwindow", "client": "aw-watcher-window"})
             stamp = dt.datetime.fromtimestamp(start, dt.timezone.utc).isoformat()
             request(f"{window_bucket}/events", [{"timestamp": stamp, "duration": 60, "data": {"app": "Editor", "title": "Existing window"}}])
-            request(events, [{"timestamp": stamp, "duration": 6, "data": {"source_id": f"{identity}:1", "text": "First context"}}])
 
             def sync() -> None:
                 subprocess.run(args, env=env, timeout=25, check=True)
@@ -93,6 +101,7 @@ def exercise(watcher: Path, work: Path) -> None:
                 return records
 
             sync()
+            assert request(bucket)["type"] == "app.clancy.ocr"
             records = by_id()
             assert set(records) == {f"{identity}:1", f"{identity}:2"}, "A still-open observation must not be exported"
             single = records[f"{identity}:2"]

@@ -265,10 +265,10 @@ final class Collector: ObservableObject {
                 if let episode { await finish(episode) }
                 episode = nil
                 setStatus("Excluded: \(name)")
-            case .unavailable:
+            case let .unavailable(reason):
                 if let episode { await finish(episode) }
                 episode = nil
-                setStatus("Waiting for an identifiable window")
+                setStatus("Waiting for a window: \(reason.rawValue)")
             }
             let stationary = episode?.policy.lastOCR.map { ProcessInfo.processInfo.systemUptime - $0 > 15 } ?? false
             await delay(conserve ? (stationary ? 1.5 : 0.8) : (stationary ? 0.9 : 0.35))

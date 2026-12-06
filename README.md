@@ -25,6 +25,30 @@ Reauthorization can be needed again for future ad-hoc updates. Keeping grants ac
 
 By default, Clancy saves only recognized text and window metadata. Enable **Save Window Images** in **Diagnostics** to also keep a JPEG preview of each sampled change sent to OCR, even if no text is found. New previews are at most 768 pixels on the long edge and 48 KiB each; OCR still uses the original capture. Clancy keeps the latest 1,000 previews; text-only entries do not use those slots. Older observations with text remain searchable, and image-only entries expire with their images. Existing images are not recompressed when upgrading. The byte limit applies to new JPEGs, not to the full database or journal. Turning the setting off stops saving new images without erasing existing ones. A saved image can show anything visible in the window, including a password or token.
 
+## Optional ActivityWatch watcher
+
+Clancy does not require ActivityWatch and does not connect to it. On the Mac where you use Clancy, install and open Clancy 0.1.5 or newer once to prepare the archive. Download `aw-watcher-clancy-macOS-arm64.zip` from [GitHub Releases](https://github.com/sm-th/clancy/releases/latest) and extract it. Do not run the installer on a different machine or with `sudo`.
+
+From the extracted directory:
+
+```sh
+# Optional: import once and exit.
+./aw-watcher-clancy --once
+
+# Or install a per-user launch agent for continuous catch-up.
+bash install.sh
+```
+
+The watcher reads the archive without modifying it and sends all retained OCR text, including existing history, to `http://127.0.0.1:5600` in a separate `aw-watcher-clancy_<hostname>` bucket (`app.clancy.ocr`). It never transfers JPEGs and does not change the existing window, browser, or AFK buckets. Nothing in the Clancy DMG installs or runs the watcher. No extra capture permissions, Python, or Homebrew are required to run the release.
+
+The watcher sends new observations after Clancy closes them. An event starts at the first captured time; a span ends at the last confirmed capture. A single capture uses a one-second visual marker and carries `single_capture: true` and `confirmed_seconds: 0`. Agents can query this bucket alongside the normal ActivityWatch timeline without counting OCR events as time spent.
+
+Read the OCR bucket with `GET /api/0/buckets/<bucket_id>/events?start=<rfc3339>&end=<rfc3339>`. Each event's data includes `source_id`, `captured_at`, `last_confirmed_at`, `confirmed_seconds`, `single_capture`, `app`, `bundle_id`, and `text`. Match by hostname and time against existing window and browser events. Use `captured_at` for the original instant even if ActivityWatch clips the event to the requested range.
+
+If ActivityWatch uses another local port, pass `--port PORT` to either command. If the ActivityWatch hostname needs to match an existing bucket on that machine, set `--hostname NAME`. For an ActivityWatch Rust server with API-key authentication enabled, put the key in `~/Library/Application Support/aw-watcher-clancy/api-key` with mode `0600`, or supply `AW_API_KEY` for a manual run. Do not put the key in command arguments. The log for the background watcher is `~/Library/Application Support/aw-watcher-clancy/watcher.log`.
+
+To stop and remove the background watcher, run `bash install.sh --uninstall`. This does not erase either archive. Deleting a reading in Clancy does not remove the copy already sent to ActivityWatch; it can be deleted from the separate OCR bucket there. OCR can contain secrets and is included in ActivityWatch exports. Restrict the date range and contents sent to external agents.
+
 ## Check the overhead
 
 Open **Diagnostics** for the capture status, a recent sample of Clancy's own CPU use (100% is one core), resident memory, OCR rate and latency, and on-disk archive size including WAL and SHM. Battery percentage and Low Power Mode refer to the whole Mac, not the energy attributable to Clancy. The menu does not refresh these metrics while you use it.
@@ -33,4 +57,4 @@ Compare collection enabled versus paused, on battery, with the same foreground a
 
 ## Publish a release
 
-Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag (for example, `v0.1.1`). GitHub Actions runs the tests, checks the mounted disk image, and publishes the DMG and its SHA-256 checksum.
+Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag (for example, `v0.1.5`). GitHub Actions runs tests against ActivityWatch, checks the mounted disk image, and publishes the Clancy DMG, optional watcher ZIP, and their SHA-256 checksums.

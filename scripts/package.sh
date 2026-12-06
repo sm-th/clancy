@@ -39,4 +39,15 @@ hdiutil detach "$mountpoint"
 mounted=0
 
 mv -f "$staging/$image" "dist/$image"
-(cd dist && shasum -a 256 "$image" > SHA256SUMS)
+
+watcher=aw-watcher-clancy
+watcher_archive="$watcher-macOS-arm64.zip"
+mkdir -p "$staging/$watcher"
+install -m 0755 "$binary_dir/$watcher" "$staging/$watcher/$watcher"
+install -m 0755 scripts/install-watcher.sh "$staging/$watcher/install.sh"
+lipo "$staging/$watcher/$watcher" -verify_arch arm64
+codesign --force --sign - --timestamp=none "$staging/$watcher/$watcher"
+codesign --verify --strict "$staging/$watcher/$watcher"
+ditto -c -k --keepParent "$staging/$watcher" "$staging/$watcher_archive"
+mv -f "$staging/$watcher_archive" "dist/$watcher_archive"
+(cd dist && shasum -a 256 "$image" "$watcher_archive" > SHA256SUMS)

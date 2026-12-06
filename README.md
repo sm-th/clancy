@@ -8,6 +8,19 @@ Download `Clancy-macOS-arm64.dmg` from [GitHub Releases](https://github.com/sm-t
 
 From the menu bar, grant **Screen Recording** and **Accessibility**, then select **Enable Collection**. In **Diagnostics**, enable **Launch at Login** if you want collection to continue after logging in again. Pause persists. Capture stops while locked or asleep and resumes only when collection is still enabled. Apps on the exclusion list are skipped; an unidentified window is never replaced by a display capture. Use **Excluded Apps** to add apps with sensitive content. Clancy does not identify passwords displayed inside other apps.
 
+### If capture stops after an update
+
+Check **Diagnostics > Permissions for This Copy**. An ad-hoc build has a new code identity even when the bundle ID stays the same, so macOS can show an enabled entry for an older build. Quit Clancy, remove its entry for the affected permission in **System Settings > Privacy & Security > Screen & System Audio Recording** or **Accessibility**, then add and enable `/Applications/Clancy.app` and relaunch it. This does not touch the history database. If the stale entry cannot be removed in Settings, quit Clancy and run the corresponding scoped command below, then grant access to the current app again.
+
+```sh
+tccutil reset ScreenCapture ai.andysmith.clancy
+tccutil reset Accessibility ai.andysmith.clancy
+```
+
+Reauthorization can be needed again for future ad-hoc updates. Keeping grants across updates requires releases signed with a consistent code-signing identity, such as Developer ID.
+
+## History
+
 **History** opens recent observations with word search (use double quotes for an exact phrase), selectable text, saved window images, and deletion. The underlying file is `~/Library/Application Support/Clancy/history.sqlite3`. To copy the archive manually, quit Clancy first or use the SQLite backup API: copying only the main file while WAL is active can omit committed entries. Nothing is uploaded.
 
 By default, Clancy saves only recognized text and window metadata. Enable **Save Window Images** in **Diagnostics** to also keep a JPEG preview of each sampled change sent to OCR, even if no text is found. New previews are at most 768 pixels on the long edge and 48 KiB each; OCR still uses the original capture. Clancy keeps the latest 1,000 previews; text-only entries do not use those slots. Older observations with text remain searchable, and image-only entries expire with their images. Existing images are not recompressed when upgrading. The byte limit applies to new JPEGs, not to the full database or journal. Turning the setting off stops saving new images without erasing existing ones. A saved image can show anything visible in the window, including a password or token.

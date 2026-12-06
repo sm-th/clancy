@@ -42,11 +42,13 @@ struct ClancyApp: App {
 
 private struct StatusMenu: View {
     let collector: Collector
+    @AppStorage(Collector.collectionEnabledKey) private var collectionEnabled = false
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button("Enable Collection") { collector.setCollectionEnabled(true) }
-        Button("Pause Collection") { collector.setCollectionEnabled(false) }
+        Button(collectionEnabled ? "Pause Collection" : "Enable Collection") {
+            collector.setCollectionEnabled(!collectionEnabled)
+        }
         Button("History...") { show("history") }
         Button("Diagnostics...") { show("diagnostics") }
         Button("Excluded Apps...") { show("exclusions") }
@@ -188,6 +190,15 @@ private struct DiagnosticsView: View {
                 LabeledContent("CPU (recent sample)", value: displayCPU(d.cpu))
                 LabeledContent("Resident memory", value: d.memoryBytes.map(displayBytes) ?? "Unavailable")
                 LabeledContent("Database, WAL and SHM", value: displayBytes(d.storageBytes))
+            }
+            Section("Permissions for This Copy") {
+                LabeledContent("Screen Recording", value: collector.permissions.screenRecording ? "Granted" : "Not granted")
+                LabeledContent("Accessibility", value: collector.permissions.accessibility ? "Granted" : "Not granted")
+                if collector.permissions.blocker != nil {
+                    Text("If Settings already shows Clancy as allowed, it may list an older build. Quit Clancy, remove its stale entry under Privacy & Security, add the current Clancy.app, and reopen it.")
+                        .font(.caption).foregroundStyle(.secondary)
+                }
+                Button("Recheck Permissions", action: collector.refreshPermissions)
             }
             Section("Capture and OCR") {
                 LabeledContent("Status", value: collector.status)

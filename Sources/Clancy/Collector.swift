@@ -3,14 +3,32 @@ import ApplicationServices
 import Combine
 import CoreGraphics
 import Foundation
+import ScreenCaptureKit
 import ServiceManagement
 import UniformTypeIdentifiers
 
+struct CapturePermissions: Equatable {
+    let screenRecording: Bool
+    let accessibility: Bool
+
+    var blocker: String? {
+        switch (screenRecording, accessibility) {
+        case (true, true): nil
+        case (false, true): "Screen Recording access required"
+        case (true, false): "Accessibility access required"
+        case (false, false): "Screen Recording and Accessibility access required"
+        }
+    }
+}
+
 @MainActor
 final class Collector: ObservableObject {
+    static let collectionEnabledKey = "collectionEnabled"
+
     @Published private(set) var enabled: Bool
     @Published private(set) var saveImages: Bool
     @Published private(set) var status = "Starting"
+    @Published private(set) var permissions = CapturePermissions(screenRecording: false, accessibility: false)
     @Published private(set) var diagnostics = Diagnostics()
     @Published private(set) var archive: HistoryStore?
     @Published private(set) var archiveError: String?
@@ -37,7 +55,7 @@ final class Collector: ObservableObject {
     ]
 
     init() {
-        enabled = defaults.bool(forKey: "collectionEnabled")
+        enabled = defaults.bool(forKey: Self.collectionEnabledKey)
         saveImages = defaults.bool(forKey: "saveWindowImages")
         exclusions = defaults.stringArray(forKey: "excludedApps").map { Set($0) } ?? Self.initialExclusions
     }
@@ -46,13 +64,17 @@ final class Collector: ObservableObject {
         guard captureLoop == nil else { return }
         openArchive()
         refreshLogin()
+        refreshPermissions()
         let workspace = NSWorkspace.shared.notificationCenter
         observe(workspace, NSWorkspace.willSleepNotification) { $0.sleeping = true; $0.invalidate() }
         observe(workspace, NSWorkspace.didWakeNotification) { $0.sleeping = false; $0.invalidate() }
         observe(workspace, NSWorkspace.sessionDidResignActiveNotification) { $0.inactive = true; $0.invalidate() }
         observe(workspace, NSWorkspace.sessionDidBecomeActiveNotification) { $0.inactive = false; $0.invalidate() }
         observe(workspace, NSWorkspace.didActivateApplicationNotification) { $0.invalidate() }
-        observe(.default, NSApplication.didBecomeActiveNotification) { $0.refreshLogin() }
+        observe(.default, NSApplication.didBecomeActiveNotification) {
+            $0.refreshLogin()
+            $0.refreshPermissions()
+        }
         observeLock("com.apple.screenIsLocked", locked: true)
         observeLock("com.apple.screenIsUnlocked", locked: false)
         captureLoop = Task { [weak self] in await self?.collect() }
@@ -78,7 +100,7 @@ final class Collector: ObservableObject {
     func setCollectionEnabled(_ enabled: Bool) {
         guard self.enabled != enabled else { return }
         self.enabled = enabled
-        defaults.set(enabled, forKey: "collectionEnabled")
+        defaults.set(enabled, forKey: Self.collectionEnabledKey)
         invalidate()
         status = enabled ? "Waiting for an active window" : "Paused"
     }
@@ -90,11 +112,21 @@ final class Collector: ObservableObject {
         invalidate()
     }
 
-    func requestScreenPermission() { _ = CGRequestScreenCaptureAccess() }
+    func requestScreenPermission() {
+        _ = CGRequestScreenCaptureAccess()
+        refreshPermissions()
+    }
 
     func requestAccessibilityPermission() {
         let prompt = kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String
         _ = AXIsProcessTrustedWithOptions([prompt: true] as CFDictionary)
+        refreshPermissions()
+    }
+
+    func refreshPermissions() {
+        let current = CapturePermissions(screenRecording: CGPreflightScreenCaptureAccess(),
+                                         accessibility: AXIsProcessTrusted())
+        if permissions != current { permissions = current }
     }
 
     func toggleLogin() {
@@ -207,10 +239,11 @@ final class Collector: ObservableObject {
                 await delay(1)
                 continue
             }
-            guard CGPreflightScreenCaptureAccess(), AXIsProcessTrusted() else {
+            refreshPermissions()
+            if let blocker = permissions.blocker {
                 if let episode { await finish(episode) }
                 episode = nil
-                setStatus("Screen Recording and Accessibility required")
+                setStatus(blocker)
                 await delay(2)
                 continue
             }
@@ -304,6 +337,8 @@ final class Collector: ObservableObject {
                 current.recognized = signature
                 current.policy.didRecognize(at: now)
             } catch { archiveError = error.localizedDescription }
+        } catch let error as SCStreamError where error.code == .userDeclined {
+            setStatus("ScreenCaptureKit denied Screen Recording access")
         } catch {
             setStatus("Window capture unavailable; retrying")
         }

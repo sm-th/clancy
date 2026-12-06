@@ -1,0 +1,227 @@
+import AppKit
+import SwiftUI
+
+@MainActor
+final class ClancyDelegate: NSObject, NSApplicationDelegate {
+    let collector = Collector()
+
+    func applicationDidFinishLaunching(_ notification: Notification) {
+        NSApp.setActivationPolicy(.accessory)
+        collector.start()
+    }
+}
+
+@main
+@MainActor
+struct ClancyApp: App {
+    @NSApplicationDelegateAdaptor(ClancyDelegate.self) private var delegate
+
+    var body: some Scene {
+        MenuBarExtra {
+            StatusMenu(collector: delegate.collector)
+        } label: {
+            StatusIcon(collector: delegate.collector)
+        }
+        Window("Clancy History", id: "history") {
+            HistoryView(collector: delegate.collector)
+        }
+        .defaultSize(width: 800, height: 480)
+        .defaultLaunchBehavior(.suppressed)
+        Window("Clancy Diagnostics", id: "diagnostics") {
+            DiagnosticsView(collector: delegate.collector)
+        }
+        .defaultSize(width: 490, height: 580)
+        .defaultLaunchBehavior(.suppressed)
+        Window("Clancy Exclusions", id: "exclusions") {
+            ExclusionsView(collector: delegate.collector)
+        }
+        .defaultSize(width: 500, height: 360)
+        .defaultLaunchBehavior(.suppressed)
+    }
+}
+
+private struct StatusIcon: View {
+    @ObservedObject var collector: Collector
+
+    var body: some View {
+        Image(systemName: !collector.enabled ? "pause.circle" :
+            collector.status.hasPrefix("Collecting:") ? "text.viewfinder" : "circle.dotted")
+            .accessibilityLabel("Clancy: \(collector.status)")
+    }
+}
+
+private struct StatusMenu: View {
+    @ObservedObject var collector: Collector
+    @Environment(\.openWindow) private var openWindow
+
+    var body: some View {
+        Text(collector.status)
+        Text("\(displayCPU(collector.diagnostics.cpu)) CPU | \(collector.diagnostics.ocrPerMinute.map(String.init) ?? "--") OCR/min")
+        Divider()
+        Button(collector.enabled ? "Pause Collection" : "Enable Collection", action: collector.toggleCollection)
+        Button("History...") { show("history") }
+        Button("Diagnostics...") { show("diagnostics") }
+        Button("Excluded Apps...") { show("exclusions") }
+        Divider()
+        Button("Grant Screen Recording", action: collector.requestScreenPermission)
+        Button("Grant Accessibility", action: collector.requestAccessibilityPermission)
+        Button(collector.loginEnabled ? "Disable Launch at Login" : "Enable Launch at Login", action: collector.toggleLogin)
+        if collector.archiveError != nil { Button("Retry Opening Archive", action: collector.openArchive) }
+        Button("Show Database in Finder", action: collector.revealArchive).disabled(collector.archive == nil)
+        Divider()
+        Button("Quit Clancy") { NSApp.terminate(nil) }.keyboardShortcut("q")
+    }
+
+    private func show(_ window: String) {
+        openWindow(id: window)
+        NSApp.activate(ignoringOtherApps: true)
+    }
+}
+
+private struct HistoryView: View {
+    @ObservedObject var collector: Collector
+    @State private var query = ""
+    @State private var readings: [Reading] = []
+    @State private var selection: Int64?
+    @State private var error: String?
+    @State private var confirmDelete = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack {
+                TextField("Search words or phrases", text: $query).textFieldStyle(.roundedBorder)
+                Button("Refresh") { Task { await reload(query: query) } }
+            }
+            if let message = error ?? collector.archiveError {
+                Text(message).foregroundStyle(.red).textSelection(.enabled)
+            }
+            HSplitView {
+                List(readings, selection: $selection) { reading in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(reading.appName).font(.headline)
+                        Text(reading.text).lineLimit(2)
+                        Text(reading.firstSeen.formatted(date: .abbreviated, time: .standard))
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
+                    .tag(reading.id)
+                }
+                .frame(minWidth: 240)
+                if let reading = readings.first(where: { $0.id == selection }) {
+                    VStack(alignment: .leading, spacing: 8) {
+                        Text(reading.appName).font(.title2)
+                        Text("First seen: \(reading.firstSeen.formatted())")
+                        Text("Last confirmed: \(reading.lastSeen.formatted())")
+                        ScrollView {
+                            Text(reading.text).frame(maxWidth: .infinity, alignment: .leading)
+                                .textSelection(.enabled)
+                        }
+                        Button("Delete Observation", role: .destructive) { confirmDelete = true }
+                    }
+                    .padding(8).frame(minWidth: 320)
+                } else {
+                    Text(readings.isEmpty ? "No observations found." : "Select an observation.")
+                        .foregroundStyle(.secondary).frame(minWidth: 320, maxWidth: .infinity)
+                }
+            }
+            Text("Up to 100 observations. Refresh to see new entries.")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .padding()
+        .task(id: query) {
+            let requested = query
+            if !requested.isEmpty { try? await Task.sleep(for: .milliseconds(180)) }
+            if !Task.isCancelled { await reload(query: requested) }
+        }
+        .confirmationDialog("Delete this observation from local history?", isPresented: $confirmDelete) {
+            Button("Delete", role: .destructive) {
+                guard let id = selection, let archive = collector.archive else { return }
+                Task {
+                    do {
+                        try await archive.delete(id: id)
+                        await reload(query: query)
+                    } catch { self.error = error.localizedDescription }
+                }
+            }
+        }
+    }
+
+    @MainActor
+    private func reload(query requested: String) async {
+        guard let archive = collector.archive else { return }
+        do {
+            let items = try await archive.recent(query: requested)
+            guard !Task.isCancelled, query == requested else { return }
+            readings = items
+            error = nil
+            if let selection, !items.contains(where: { $0.id == selection }) { self.selection = nil }
+        } catch {
+            if !Task.isCancelled, query == requested { self.error = error.localizedDescription }
+        }
+    }
+}
+
+private struct DiagnosticsView: View {
+    @ObservedObject var collector: Collector
+
+    var body: some View {
+        let d = collector.diagnostics
+        Form {
+            Section("Clancy Process") {
+                LabeledContent("CPU (recent sample)", value: displayCPU(d.cpu))
+                LabeledContent("Resident memory", value: d.memoryBytes.map(displayBytes) ?? "Unavailable")
+                LabeledContent("Database, WAL and SHM", value: displayBytes(d.storageBytes))
+            }
+            Section("Capture and OCR") {
+                LabeledContent("Status", value: collector.status)
+                LabeledContent("Screenshots inspected", value: d.samples.formatted())
+                LabeledContent("Samples skipped before OCR", value: d.skipped.formatted())
+                LabeledContent("OCR attempts", value: d.ocrRuns.formatted())
+                LabeledContent("OCR failures", value: d.ocrFailures.formatted())
+                LabeledContent("OCR/min (recent)", value: d.ocrPerMinute?.formatted() ?? "Collecting samples")
+                LabeledContent("Average OCR time", value: d.averageOCR.map { "\(Int(($0 * 1_000).rounded())) ms" } ?? "No OCR yet")
+                LabeledContent("New text observations", value: d.recorded.formatted())
+                LabeledContent("Counters since", value: d.since.formatted())
+            }
+            Section("System power") {
+                LabeledContent("Battery charge", value: d.batteryPercent.map { "\($0)%" } ?? "Unavailable")
+                LabeledContent("Low Power Mode", value: d.lowPower ? "On" : "Off")
+                Text("Battery charge is for the whole Mac, not an estimate for Clancy. CPU is one-core equivalent and excludes WindowServer and other processes. Compare Clancy on and paused in Activity Monitor for a system-wide view.")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
+            if let error = collector.archiveError ?? collector.settingsError {
+                Section("Error") { Text(error).foregroundStyle(.red).textSelection(.enabled) }
+            }
+        }
+        .formStyle(.grouped)
+    }
+}
+
+private struct ExclusionsView: View {
+    @ObservedObject var collector: Collector
+    @State private var selection: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("Clancy skips these apps before capture. It does not detect a visible password inside an allowed app.")
+            List(collector.exclusions.sorted(), id: \.self, selection: $selection) { identifier in
+                Text(identifier).tag(identifier)
+            }
+            HStack {
+                Button("Exclude App...", action: collector.addExclusion)
+                Button("Remove Exclusion") {
+                    if let selection { collector.removeExclusion(selection) }
+                    selection = nil
+                }.disabled(selection == nil)
+            }
+        }
+        .padding()
+    }
+}
+
+private func displayCPU(_ percent: Double?) -> String {
+    percent.map { $0.formatted(.number.precision(.fractionLength(1))) + "%" } ?? "--"
+}
+
+private func displayBytes(_ bytes: Int64) -> String {
+    ByteCountFormatter.string(fromByteCount: bytes, countStyle: .file)
+}

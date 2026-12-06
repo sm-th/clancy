@@ -12,12 +12,10 @@ app="$staging/Clancy.app"
 mkdir -p "$app/Contents/MacOS"
 install -m 0755 "$binary_dir/Clancy" "$app/Contents/MacOS/Clancy"
 install -m 0644 Resources/Info.plist "$app/Contents/Info.plist"
-if test -f THIRD_PARTY_NOTICES; then
-    mkdir -p "$app/Contents/Resources"
-    install -m 0644 THIRD_PARTY_NOTICES "$app/Contents/Resources/THIRD_PARTY_NOTICES"
-fi
+mkdir -p "$app/Contents/Resources"
+install -m 0644 THIRD_PARTY_NOTICES "$app/Contents/Resources/THIRD_PARTY_NOTICES"
 plutil -lint "$app/Contents/Info.plist"
-lipo -verify_arch arm64 "$app/Contents/MacOS/Clancy"
+lipo "$app/Contents/MacOS/Clancy" -verify_arch arm64
 codesign --force --sign - --timestamp=none "$app"
 codesign --verify --strict "$app"
 archive="$staging/Clancy-macOS-arm64.zip"

@@ -50,8 +50,8 @@ final class Collector: ObservableObject {
         enabled = defaults.bool(forKey: Self.collectionEnabledKey)
         saveImages = defaults.bool(forKey: "saveWindowImages")
         captureTiming = .init(
-            focusDelay: defaults.object(forKey: "captureFocusDelay") as? Double ?? 1,
-            interval: defaults.object(forKey: "captureInterval") as? Double ?? 1)
+            focusDelay: defaults.string(forKey: "captureFocusDelay").flatMap(Double.init) ?? 1,
+            interval: defaults.string(forKey: "captureInterval").flatMap(Double.init) ?? 1)
         exclusions = Set(defaults.stringArray(forKey: "excludedApps") ?? []).subtracting(WindowSampler.protectedBundleIDs)
     }
 

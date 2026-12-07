@@ -1,5 +1,4 @@
 import AppKit
-import Combine
 import SwiftUI
 
 @MainActor
@@ -18,11 +17,7 @@ struct ClancyApp: App {
     @NSApplicationDelegateAdaptor(ClancyDelegate.self) private var delegate
 
     var body: some Scene {
-        MenuBarExtra {
-            StatusMenu(collector: delegate.collector)
-        } label: {
-            CaptureMenuLabel(collector: delegate.collector)
-        }
+        CaptureMenu(collector: delegate.collector, indicator: delegate.collector.indicator)
         Window("Clancy History", id: "history") {
             HistoryView(collector: delegate.collector)
         }
@@ -41,25 +36,47 @@ struct ClancyApp: App {
     }
 }
 
-private struct CaptureMenuLabel: View {
+private struct CaptureMenu: Scene {
     let collector: Collector
-    @State private var hasWarning = false
+    @ObservedObject var indicator: CaptureIndicator
 
-    var body: some View {
-        Image(systemName: hasWarning ? "exclamationmark.triangle" : "text.viewfinder")
-            .accessibilityLabel(hasWarning ? "Clancy: capture warning" : "Clancy")
-            .onReceive(collector.$captureWarningActive.removeDuplicates()) { hasWarning = $0 }
+    var body: some Scene {
+        let state = indicator.state
+        MenuBarExtra("Clancy: \(state.menuTitle)", systemImage: state.symbol) {
+            StatusMenu(collector: collector, state: state)
+        }
+    }
+}
+
+private extension CaptureIndicator.State {
+    var menuTitle: String {
+        switch self {
+        case .paused: "Collection paused"
+        case .enabled: "Collection enabled"
+        case .permissionRequired: "Screen Recording access required"
+        case .archiveUnavailable: "Archive unavailable"
+        case .stalled: "Capture stalled — see Diagnostics"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .paused: "pause.circle"
+        case .enabled: "text.viewfinder"
+        case .permissionRequired, .archiveUnavailable, .stalled: "exclamationmark.triangle"
+        }
     }
 }
 
 private struct StatusMenu: View {
     let collector: Collector
-    @AppStorage(Collector.collectionEnabledKey) private var collectionEnabled = false
+    let state: CaptureIndicator.State
     @Environment(\.openWindow) private var openWindow
 
     var body: some View {
-        Button(collectionEnabled ? "Pause Collection" : "Enable Collection") {
-            collector.setCollectionEnabled(!collectionEnabled)
+        Text(state.menuTitle)
+        Button(state == .paused ? "Enable Collection" : "Pause Collection") {
+            collector.setCollectionEnabled(!collector.enabled)
         }
         Button("History...") { show("history") }
         Button("Diagnostics...") { show("diagnostics") }

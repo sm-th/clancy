@@ -9,18 +9,20 @@ import UniformTypeIdentifiers
 
 @MainActor
 final class Collector: ObservableObject {
-    static let collectionEnabledKey = "collectionEnabled"
+    private static let collectionEnabledKey = "collectionEnabled"
 
     @Published private(set) var enabled: Bool
     @Published private(set) var saveImages: Bool
     @Published private(set) var captureTiming: SamplingPolicy.Timing
     @Published private(set) var status = "Starting"
-    @Published private(set) var captureWarningActive = false
+    let indicator = CaptureIndicator()
     @Published private(set) var lastCaptureWarning: CaptureWarning?
     @Published private(set) var screenRecordingGranted = false
     @Published private(set) var diagnostics = Diagnostics()
     @Published private(set) var archive: HistoryStore?
-    @Published private(set) var archiveError: String?
+    @Published private(set) var archiveError: String? {
+        didSet { updateCaptureIndicator() }
+    }
     @Published private(set) var loginEnabled = false
     @Published private(set) var exclusions: Set<String>
     @Published private(set) var settingsError: String?
@@ -104,9 +106,9 @@ final class Collector: ObservableObject {
         invalidate()
         if !enabled {
             captureHealth.pause()
-            updateCaptureWarning()
         }
         status = enabled ? "Waiting for an active window" : "Paused"
+        updateCaptureIndicator()
     }
 
     func setSaveImages(_ enabled: Bool) {
@@ -131,6 +133,7 @@ final class Collector: ObservableObject {
     func refreshPermissions() {
         let granted = CGPreflightScreenCaptureAccess()
         if screenRecordingGranted != granted { screenRecordingGranted = granted }
+        updateCaptureIndicator()
     }
 
     func toggleLogin() {
@@ -404,17 +407,28 @@ final class Collector: ObservableObject {
         guard captureHealth.report(issue, at: ProcessInfo.processInfo.systemUptime) else { return }
         lastCaptureWarning = CaptureWarning(issue: issue, date: Date())
         captureLog.error("Capture stalled: \(issue.message, privacy: .public)")
-        updateCaptureWarning()
+        updateCaptureIndicator()
     }
 
     private func recoverCapture(bundleID: String? = nil) {
         captureHealth.recovered(bundleID: bundleID)
-        updateCaptureWarning()
+        updateCaptureIndicator()
     }
 
-    private func updateCaptureWarning() {
-        let active = captureHealth.active != nil
-        if captureWarningActive != active { captureWarningActive = active }
+    private func updateCaptureIndicator() {
+        let state: CaptureIndicator.State
+        if !enabled {
+            state = .paused
+        } else if archiveError != nil {
+            state = .archiveUnavailable
+        } else if !screenRecordingGranted {
+            state = .permissionRequired
+        } else if captureHealth.active != nil {
+            state = .stalled
+        } else {
+            state = .enabled
+        }
+        if indicator.state != state { indicator.state = state }
     }
 
     private func measure() async {
@@ -429,4 +443,13 @@ final class Collector: ObservableObject {
     }
 
     private func delay(_ seconds: Double) async { try? await Task.sleep(for: .seconds(seconds)) }
+}
+
+@MainActor
+final class CaptureIndicator: ObservableObject {
+    enum State {
+        case paused, enabled, permissionRequired, archiveUnavailable, stalled
+    }
+
+    @Published fileprivate(set) var state = State.paused
 }

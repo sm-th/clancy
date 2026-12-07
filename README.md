@@ -36,9 +36,11 @@ Open **Diagnostics** for the capture status, a recent sample of Clancy's own CPU
 
 Clancy uses public macOS APIs to select the frontmost ordinary visible window owned by the active app. It matches the Window Server ID, process ID, and bundle ID before capture, never the title. If the top window or active app changes during capture, it skips the frame. The frontmost ordinary window is not always the window that has keyboard focus.
 
+In **Diagnostics > Settings**, set **Wait after switching windows** and **Screenshot interval** separately. Both default to one second. The first setting gives a new foreground window time before its first screenshot. The second limits how often Clancy takes screenshots, even while the window is scrolling or updating. An unchanged image is not sent to OCR again.
+
 A capture failure that lasts at least five seconds shows a warning icon in the menu bar and records the last warning in **Diagnostics**. A matching error goes to the local macOS unified log (subsystem `ai.andysmith.clancy`, category `Capture`). The warning includes the app's bundle ID when available and a reason, not titles, recognized text, or images.
 
-Compare collection enabled versus paused, on battery, with the same foreground app and brightness. Keep Diagnostics closed while collecting the comparison; check both Clancy and WindowServer in Activity Monitor. Static reading should cause far fewer OCR attempts than scrolling, an extended scroll should capture intermediate and final text, and switching to an excluded app or locking the Mac should stop capture. Verify that History still works after relaunch. CI runs scheduling and archive tests; actual capture and energy observations need a logged-in Mac with permissions.
+Compare collection enabled versus paused, on battery, with the same foreground app and brightness. Keep Diagnostics closed while collecting the comparison; check both Clancy and WindowServer in Activity Monitor. Static reading should cause far fewer OCR attempts than scrolling; a changing window should be sampled no more often than the screenshot interval. Switching to an excluded app or locking the Mac should stop capture. Verify that History still works after relaunch. CI runs scheduling and archive tests; actual capture and energy observations need a logged-in Mac with permissions.
 
 ## Publish a release
 

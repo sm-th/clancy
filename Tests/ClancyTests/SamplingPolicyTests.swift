@@ -2,31 +2,33 @@ import XCTest
 @testable import Clancy
 
 final class SamplingPolicyTests: XCTestCase {
-    func testStableContentDoesNotRunOCRRepeatedly() {
-        var policy = SamplingPolicy()
-        XCTAssertEqual(policy.observe(at: 0, moved: false, differsFromOCR: true, lowPower: false), .recognize)
-        policy.didRecognize(at: 0)
-        XCTAssertEqual(policy.observe(at: 1, moved: false, differsFromOCR: false, lowPower: false), .confirm)
-        XCTAssertEqual(policy.observe(at: 90, moved: false, differsFromOCR: false, lowPower: false), .confirm)
+    func testNewWindowWaitsEvenBeforeAnyCapture() {
+        let policy = SamplingPolicy()
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 10, timing: .init()), 11)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 10, timing: .init(focusDelay: 5, interval: 1)), 15)
     }
 
-    func testContinuousScrollingHasADeadlineThenCapturesFinalPage() {
+    func testIntervalAppliesAcrossWindowsEvenWhenFocusDelayIsShorter() {
         var policy = SamplingPolicy()
-        policy.didRecognize(at: 0)
-        for time in [0.25, 0.5, 0.8, 1.2, 1.6] {
-            XCTAssertEqual(policy.observe(at: time, moved: true, differsFromOCR: true, lowPower: false), .wait)
-        }
-        XCTAssertEqual(policy.observe(at: 1.75, moved: true, differsFromOCR: true, lowPower: false), .recognize)
-        policy.didRecognize(at: 1.75)
-        XCTAssertEqual(policy.observe(at: 2.1, moved: true, differsFromOCR: true, lowPower: false), .wait)
-        XCTAssertEqual(policy.observe(at: 2.6, moved: false, differsFromOCR: true, lowPower: false), .recognize)
+        policy.didFinishCapture(at: 12)
+        let timing = SamplingPolicy.Timing(focusDelay: 0.5, interval: 3)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 10, timing: timing), 15)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 12.5, timing: timing), 15)
     }
 
-    func testLowPowerDefersTheNextOCRWithoutDroppingIt() {
+    func testSwitchingRestartsTheFocusWaitEvenWhenCaptureIsDue() {
         var policy = SamplingPolicy()
-        policy.didRecognize(at: 0)
-        XCTAssertEqual(policy.observe(at: 0.5, moved: true, differsFromOCR: true, lowPower: true), .wait)
-        XCTAssertEqual(policy.observe(at: 1.25, moved: false, differsFromOCR: true, lowPower: true), .wait)
-        XCTAssertEqual(policy.observe(at: 1.5, moved: false, differsFromOCR: true, lowPower: true), .recognize)
+        policy.didFinishCapture(at: 12)
+        let timing = SamplingPolicy.Timing(focusDelay: 5, interval: 1)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 6, timing: timing), 13)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 14, timing: timing), 19)
+    }
+
+    func testChangingTheSettingsDoesNotResetTheLastCapture() {
+        var policy = SamplingPolicy()
+        policy.didFinishCapture(at: 12)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 10, timing: .init()), 13)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 10, timing: .init(focusDelay: 1, interval: 5)), 17)
+        XCTAssertEqual(policy.nextCaptureAt(windowSeenAt: 10, timing: .init(focusDelay: 1, interval: 0)), 13)
     }
 }

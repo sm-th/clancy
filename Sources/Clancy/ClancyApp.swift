@@ -194,6 +194,18 @@ private struct SavedWindowImage: View {
 private struct DiagnosticsView: View {
     @ObservedObject var collector: Collector
 
+    private var focusDelay: Binding<TimeInterval> {
+        Binding(get: { collector.captureTiming.focusDelay }, set: { seconds in
+            collector.setCaptureTiming(.init(focusDelay: seconds, interval: collector.captureTiming.interval))
+        })
+    }
+
+    private var captureInterval: Binding<TimeInterval> {
+        Binding(get: { collector.captureTiming.interval }, set: { seconds in
+            collector.setCaptureTiming(.init(focusDelay: collector.captureTiming.focusDelay, interval: seconds))
+        })
+    }
+
     var body: some View {
         let d = collector.diagnostics
         Form {
@@ -238,6 +250,16 @@ private struct DiagnosticsView: View {
                     .font(.caption).foregroundStyle(.secondary)
             }
             Section("Settings") {
+                Stepper(value: focusDelay, in: SamplingPolicy.Timing.focusDelayRange, step: 0.5) {
+                    LabeledContent("Wait after switching windows",
+                                   value: "\(collector.captureTiming.focusDelay.formatted()) s")
+                }
+                Stepper(value: captureInterval, in: SamplingPolicy.Timing.intervalRange) {
+                    LabeledContent("Screenshot interval",
+                                   value: "\(collector.captureTiming.interval.formatted()) s")
+                }
+                Text("The wait applies before the first screenshot. The interval limits all screenshots, even while scrolling.")
+                    .font(.caption).foregroundStyle(.secondary)
                 Toggle("Save Window Images", isOn: Binding(get: { collector.saveImages }, set: collector.setSaveImages))
                 Text("Images may contain sensitive information. Turning this off does not remove existing images.")
                     .font(.caption).foregroundStyle(.secondary)

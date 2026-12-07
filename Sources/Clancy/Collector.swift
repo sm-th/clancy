@@ -13,6 +13,7 @@ final class Collector: ObservableObject {
 
     @Published private(set) var enabled: Bool
     @Published private(set) var saveImages: Bool
+    @Published private(set) var captureTiming: SamplingPolicy.Timing
     @Published private(set) var status = "Starting"
     @Published private(set) var captureWarningActive = false
     @Published private(set) var lastCaptureWarning: CaptureWarning?
@@ -26,6 +27,7 @@ final class Collector: ObservableObject {
 
     private let defaults = UserDefaults.standard
     private let sampler = WindowSampler()
+    private var sampling = SamplingPolicy()
     private var meter = LoadMeter()
     private var totals = Diagnostics()
     private var captureHealth = CaptureHealth()
@@ -47,6 +49,9 @@ final class Collector: ObservableObject {
     init() {
         enabled = defaults.bool(forKey: Self.collectionEnabledKey)
         saveImages = defaults.bool(forKey: "saveWindowImages")
+        captureTiming = .init(
+            focusDelay: defaults.object(forKey: "captureFocusDelay") as? Double ?? 1,
+            interval: defaults.object(forKey: "captureInterval") as? Double ?? 1)
         exclusions = Set(defaults.stringArray(forKey: "excludedApps") ?? []).subtracting(WindowSampler.protectedBundleIDs)
     }
 
@@ -109,6 +114,13 @@ final class Collector: ObservableObject {
         saveImages = enabled
         defaults.set(enabled, forKey: "saveWindowImages")
         invalidate()
+    }
+
+    func setCaptureTiming(_ timing: SamplingPolicy.Timing) {
+        guard captureTiming != timing else { return }
+        captureTiming = timing
+        defaults.set(timing.focusDelay, forKey: "captureFocusDelay")
+        defaults.set(timing.interval, forKey: "captureInterval")
     }
 
     func requestScreenPermission() {
@@ -190,21 +202,16 @@ final class Collector: ObservableObject {
         return session["CGSSessionScreenIsLocked"] as? Bool != true
     }
 
-    private var conserve: Bool {
-        ProcessInfo.processInfo.isLowPowerModeEnabled || ProcessInfo.processInfo.thermalState.rawValue >= ProcessInfo.ThermalState.serious.rawValue
-    }
-
     private struct Episode {
         let id = UUID()
         let target: CaptureTarget
         let generation: UUID
-        var policy = SamplingPolicy()
-        var previous: FrameSignature?
+        let windowSeenAt: TimeInterval
         var recognized: FrameSignature?
         var row: Int64?
         var lastWritten = Date.distantPast
         var lastConfirmed: Date?
-        var lastAttempt: TimeInterval?
+        var lastOCR: TimeInterval?
     }
 
     private func collect() async {
@@ -247,14 +254,26 @@ final class Collector: ObservableObject {
             let token = generation
             let focus = await sampler.resolve(exclusions: exclusions)
             guard valid(token) else { continue }
+            var nextCheck: TimeInterval = 1
             switch focus {
             case let .target(target):
                 if episode?.target != target {
                     if let episode { await finish(episode) }
                     guard valid(token), archiveError == nil else { episode = nil; continue }
-                    episode = Episode(target: target, generation: token)
+                    episode = Episode(target: target, generation: token, windowSeenAt: ProcessInfo.processInfo.systemUptime)
+                    setStatus("Waiting to capture: \(target.appName)")
                 }
-                if let current = episode { episode = await sample(current, in: archive) }
+                if let current = episode {
+                    let now = ProcessInfo.processInfo.systemUptime
+                    let readyAt = sampling.nextCaptureAt(windowSeenAt: current.windowSeenAt, timing: captureTiming)
+                    if now >= readyAt {
+                        episode = await sample(current, in: archive)
+                        let nextCapture = sampling.nextCaptureAt(windowSeenAt: current.windowSeenAt, timing: captureTiming)
+                        nextCheck = max(0, nextCapture - ProcessInfo.processInfo.systemUptime)
+                    } else {
+                        nextCheck = readyAt - now
+                    }
+                }
             case let .excluded(name):
                 if let episode { await finish(episode) }
                 episode = nil
@@ -273,8 +292,7 @@ final class Collector: ObservableObject {
                     setStatus(message)
                 }
             }
-            let stationary = episode?.policy.lastOCR.map { ProcessInfo.processInfo.systemUptime - $0 > 15 } ?? false
-            await delay(conserve ? (stationary ? 1.5 : 0.8) : (stationary ? 0.9 : 0.35))
+            await delay(min(1, nextCheck))
         }
     }
 
@@ -282,7 +300,7 @@ final class Collector: ObservableObject {
         var current = initial
         let token = current.generation
         do {
-            let image = try await sampler.capture(current.target, valid: { self.valid(token) })
+            let image = try await capture(current.target, generation: token)
             guard valid(token) else { return current }
             guard let image else {
                 totals.skipped += 1
@@ -298,18 +316,13 @@ final class Collector: ObservableObject {
                 reportCaptureFailure("Window frame could not be inspected", bundleID: current.target.bundleID)
                 return current
             }
-            let previous = current.previous
-            current.previous = signature
             let differs = current.recognized.map {
                 signature.materiallyDiffers(from: $0) ||
-                    ((now - (current.policy.lastOCR ?? now)) >= 45 && !signature.samePreview(as: $0))
+                    ((now - (current.lastOCR ?? now)) >= 45 && !signature.samePreview(as: $0))
             } ?? true
-            let action = current.policy.observe(at: now,
-                moved: previous.map { signature.materiallyDiffers(from: $0) } ?? true,
-                differsFromOCR: differs, lowPower: conserve)
-            if action != .recognize {
+            if !differs {
                 totals.skipped += 1
-                if action == .confirm, let recognized = current.recognized, signature.samePreview(as: recognized),
+                if let recognized = current.recognized, signature.samePreview(as: recognized),
                    let row = current.row {
                     current.lastConfirmed = observed
                     if observed.timeIntervalSince(current.lastWritten) >= 15 {
@@ -325,11 +338,9 @@ final class Collector: ObservableObject {
                         }
                     }
                 }
-                if action == .confirm, valid(token) { recoverCapture(bundleID: current.target.bundleID) }
+                if valid(token) { recoverCapture(bundleID: current.target.bundleID) }
                 return current
             }
-            if let attempt = current.lastAttempt, now - attempt < 1 { return current }
-            current.lastAttempt = now
             totals.ocrRuns += 1
             let text: String
             do {
@@ -351,7 +362,7 @@ final class Collector: ObservableObject {
                 current.lastWritten = observed
                 current.lastConfirmed = nil
                 current.recognized = signature
-                current.policy.didRecognize(at: now)
+                current.lastOCR = now
                 if valid(token) { recoverCapture(bundleID: current.target.bundleID) }
             } catch {
                 archiveError = error.localizedDescription
@@ -367,6 +378,11 @@ final class Collector: ObservableObject {
             }
         }
         return current
+    }
+
+    private func capture(_ target: CaptureTarget, generation token: UUID) async throws -> CGImage? {
+        defer { sampling.didFinishCapture(at: ProcessInfo.processInfo.systemUptime) }
+        return try await sampler.capture(target, valid: { self.valid(token) })
     }
 
     private func finish(_ episode: Episode) async {

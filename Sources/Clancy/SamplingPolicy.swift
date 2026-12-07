@@ -1,36 +1,30 @@
 import Foundation
 
-/// Separate scheduling from image comparison. The deadline prevents continuous
-/// motion from postponing recognition forever.
 struct SamplingPolicy {
-    enum Action: Equatable { case recognize, confirm, wait }
+    struct Timing: Equatable {
+        static let focusDelayRange: ClosedRange<TimeInterval> = 0...30
+        static let intervalRange: ClosedRange<TimeInterval> = 1...30
 
-    private(set) var lastOCR: TimeInterval?
-    private var pendingSince: TimeInterval?
-    private var lastMotion: TimeInterval?
+        let focusDelay: TimeInterval
+        let interval: TimeInterval
 
-    mutating func observe(at now: TimeInterval, moved: Bool, differsFromOCR: Bool, lowPower: Bool) -> Action {
-        guard let lastOCR else { return .recognize }
-        guard differsFromOCR else {
-            pendingSince = nil
-            lastMotion = nil
-            return .confirm
+        init(focusDelay: TimeInterval = 1, interval: TimeInterval = 1) {
+            self.focusDelay = focusDelay.isFinite ? min(max(focusDelay, Self.focusDelayRange.lowerBound),
+                                                       Self.focusDelayRange.upperBound) : 1
+            self.interval = interval.isFinite ? min(max(interval, Self.intervalRange.lowerBound),
+                                                   Self.intervalRange.upperBound) : 1
         }
-        if pendingSince == nil { pendingSince = now }
-        if moved || lastMotion == nil { lastMotion = now }
-        let settle = lowPower ? 0.7 : 0.35
-        let minimum = lowPower ? 1.5 : 0.75
-        let maximum = lowPower ? 2.5 : 1.5
-        guard now - lastOCR >= minimum else { return .wait }
-        if now - (lastMotion ?? now) >= settle || now - (pendingSince ?? now) >= maximum {
-            return .recognize
-        }
-        return .wait
     }
 
-    mutating func didRecognize(at now: TimeInterval) {
-        lastOCR = now
-        pendingSince = nil
-        lastMotion = nil
+    private var lastCaptureEndedAt: TimeInterval?
+
+    func nextCaptureAt(windowSeenAt: TimeInterval, timing: Timing) -> TimeInterval {
+        let focusReadyAt = windowSeenAt + timing.focusDelay
+        guard let lastCaptureEndedAt else { return focusReadyAt }
+        return max(focusReadyAt, lastCaptureEndedAt + timing.interval)
+    }
+
+    mutating func didFinishCapture(at now: TimeInterval) {
+        lastCaptureEndedAt = now
     }
 }

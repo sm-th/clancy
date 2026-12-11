@@ -29,6 +29,12 @@ enum WindowFocusFailure: String, Error {
     case noVisibleWindow = "No visible normal window for the foreground app"
 }
 
+struct CapturedFrame {
+    let image: CGImage
+    /// The captured window in points; the image may be downscaled from it.
+    let size: CGSize
+}
+
 @MainActor
 final class WindowSampler {
     struct ForegroundWindow: Equatable, Sendable {
@@ -90,7 +96,7 @@ final class WindowSampler {
         return .target(target)
     }
 
-    func capture(_ target: CaptureTarget, valid: @MainActor () -> Bool) async throws -> CGImage? {
+    func capture(_ target: CaptureTarget, valid: @MainActor () -> Bool) async throws -> CapturedFrame? {
         guard !capturing else { return nil }
         guard let app = frontmostApp(), app.processIdentifier == target.pid,
               app.bundleIdentifier == target.bundleID, allowed(target, valid: valid) else {
@@ -114,7 +120,7 @@ final class WindowSampler {
                 return nil
             }
             cached = prepared.displayScale == nil ? nil : prepared
-            return image
+            return CapturedFrame(image: image, size: prepared.filter.contentRect.size)
         } catch {
             cached = nil
             guard allowed(target, valid: valid), frontmostApp() == app else { return nil }

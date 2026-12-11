@@ -131,6 +131,9 @@ private struct HistoryView: View {
                                 if let archive = collector.archive {
                                     SavedWindowImage(archive: archive, readingID: reading.id).id(reading.id)
                                 }
+                                if let layout = reading.layout, !layout.lines.isEmpty {
+                                    ScreenLayoutView(layout: layout)
+                                }
                                 if !reading.text.isEmpty {
                                     Text(reading.text).textSelection(.enabled)
                                 }
@@ -205,6 +208,37 @@ private struct SavedWindowImage: View {
                 if !Task.isCancelled { message = error.localizedDescription }
             }
         }
+    }
+}
+
+/// Recognized lines drawn where they were in the window, scaled to the available width.
+/// Faint lines had low OCR confidence.
+private struct ScreenLayoutView: View {
+    let layout: ScreenLayout
+
+    var body: some View {
+        GeometryReader { geometry in
+            let scale = geometry.size.width / CGFloat(max(layout.w, 1))
+            ZStack(alignment: .topLeading) {
+                ForEach(Array(layout.lines.enumerated()), id: \.offset) { _, line in
+                    Text(line.t)
+                        .font(.system(size: max(4, CGFloat(line.h) * scale * 0.8)))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.2)
+                        .frame(width: max(1, CGFloat(line.w) * scale), height: max(1, CGFloat(line.h) * scale),
+                               alignment: .leading)
+                        .offset(x: CGFloat(line.x) * scale, y: CGFloat(line.y) * scale)
+                        .opacity(line.c < 50 ? 0.45 : 1)
+                }
+            }
+            .frame(width: geometry.size.width, height: geometry.size.height, alignment: .topLeading)
+        }
+        .aspectRatio(CGFloat(max(layout.w, 1)) / CGFloat(max(layout.h, 1)), contentMode: .fit)
+        .background(Color(nsColor: .textBackgroundColor))
+        .overlay(Rectangle().stroke(Color(nsColor: .separatorColor)))
+        .clipped()
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("Recognized text laid out as in the window")
     }
 }
 

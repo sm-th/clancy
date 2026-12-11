@@ -46,8 +46,60 @@ struct FrameSignature {
     }
 }
 
+/// Where each recognized line sits in the captured window: window points measured from the
+/// top-left corner. Short keys keep the stored JSON small; ActivityWatch receives the same shape.
+struct ScreenLayout: Codable, Equatable, Sendable {
+    struct Line: Codable, Equatable, Sendable {
+        let x: Int
+        let y: Int
+        let w: Int
+        let h: Int
+        /// Vision's confidence in the recognized string, 0-100.
+        let c: Int
+        let t: String
+    }
+
+    struct Observation: Sendable {
+        /// Vision's normalized box: 0-1 on both axes, origin at the bottom-left.
+        let box: CGRect
+        let confidence: Float
+        let text: String
+    }
+
+    let w: Int
+    let h: Int
+    let lines: [Line]
+
+    init(w: Int, h: Int, lines: [Line]) {
+        self.w = w
+        self.h = h
+        self.lines = lines
+    }
+
+    init(windowSize size: CGSize, observations: [Observation]) {
+        w = Int(size.width.rounded())
+        h = Int(size.height.rounded())
+        lines = observations.map { observation in
+            let box = observation.box
+            return Line(x: Int((box.minX * size.width).rounded()),
+                        y: Int(((1 - box.maxY) * size.height).rounded()),
+                        w: Int((box.width * size.width).rounded()),
+                        h: Int((box.height * size.height).rounded()),
+                        c: Int((Double(observation.confidence) * 100).rounded()),
+                        t: observation.text)
+        }
+    }
+}
+
+struct RecognizedText: Sendable {
+    let text: String
+    let layout: ScreenLayout
+}
+
 enum ScreenText {
-    static func recognize(_ image: CGImage) async throws -> String {
+    /// `windowSize` is the captured window in points, so boxes stay comparable when the
+    /// capture is downscaled or the window moves between displays with different scales.
+    static func recognize(_ image: CGImage, windowSize: CGSize) async throws -> RecognizedText {
         try await Task.detached(priority: .utility) {
             let request = VNRecognizeTextRequest()
             request.recognitionLevel = .accurate
@@ -57,7 +109,12 @@ enum ScreenText {
             let requested = ["en-US", "ru-RU"].filter { available.contains($0) }
             if !requested.isEmpty { request.recognitionLanguages = requested }
             try VNImageRequestHandler(cgImage: image, options: [:]).perform([request])
-            return (request.results ?? []).compactMap { $0.topCandidates(1).first?.string }.joined(separator: "\n")
+            let observations = (request.results ?? []).compactMap { result -> ScreenLayout.Observation? in
+                guard let candidate = result.topCandidates(1).first else { return nil }
+                return .init(box: result.boundingBox, confidence: candidate.confidence, text: candidate.string)
+            }
+            return RecognizedText(text: observations.map(\.text).joined(separator: "\n"),
+                                  layout: ScreenLayout(windowSize: windowSize, observations: observations))
         }.value
     }
 }

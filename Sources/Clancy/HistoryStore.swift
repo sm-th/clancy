@@ -8,6 +8,8 @@ struct Reading: Identifiable, Sendable {
     let appName: String
     let bundleID: String
     let text: String
+    /// Absent for observations recorded before Clancy kept line positions.
+    let layout: ScreenLayout?
     let firstSeen: Date
     let lastSeen: Date
 }
@@ -53,8 +55,8 @@ actor HistoryStore {
         self.url = url
     }
 
-    func record(episode: UUID, appName: String, bundleID: String, text: String, at: Date,
-                image: CGImage? = nil) throws -> Int64 {
+    func record(episode: UUID, appName: String, bundleID: String, text: String,
+                layout: ScreenLayout? = nil, at: Date, image: CGImage? = nil) throws -> Int64 {
         let normalized = Self.normalized(text)
         if image == nil, let tail, tail.episode == episode, tail.normalized.utf8.elementsEqual(normalized.utf8) {
             try confirm(id: tail.id, at: at)
@@ -65,16 +67,22 @@ actor HistoryStore {
         tail = nil
         let jpeg = image.flatMap(FrameJPEG.encode)
         guard !normalized.isEmpty || jpeg != nil else { return 0 }
+        let layoutJSON = try normalized.isEmpty ? nil : layout.flatMap(Self.encoded)
         let operation = "Recording history"
         let id = try connection.transaction {
             let id = try connection.statement("""
-                INSERT INTO readings (app_name, bundle_id, text, first_seen, last_seen)
-                VALUES (?1, ?2, ?3, ?4, ?4)
+                INSERT INTO readings (app_name, bundle_id, text, layout, first_seen, last_seen)
+                VALUES (?1, ?2, ?3, ?4, ?5, ?5)
                 """, operation) { statement in
                 try Connection.bind(appName, to: 1, in: statement, operation)
                 try Connection.bind(bundleID, to: 2, in: statement, operation)
                 try Connection.bind(normalized.isEmpty ? "" : text, to: 3, in: statement, operation)
-                try Connection.check(sqlite3_bind_double(statement, 4, at.timeIntervalSince1970), operation)
+                if let layoutJSON {
+                    try Connection.bind(layoutJSON, to: 4, in: statement, operation)
+                } else {
+                    try Connection.check(sqlite3_bind_null(statement, 4), operation)
+                }
+                try Connection.check(sqlite3_bind_double(statement, 5, at.timeIntervalSince1970), operation)
                 try Connection.finish(statement, operation)
                 return sqlite3_last_insert_rowid(connection.handle)
             }
@@ -145,11 +153,11 @@ actor HistoryStore {
             return []
         }
         let sql = match.isEmpty ? """
-            SELECT r.id, r.app_name, r.bundle_id, r.text, r.first_seen, r.last_seen
+            SELECT r.id, r.app_name, r.bundle_id, r.text, r.layout, r.first_seen, r.last_seen
             FROM readings AS r
             ORDER BY r.last_seen DESC, r.id DESC LIMIT ?1
             """ : """
-            SELECT r.id, r.app_name, r.bundle_id, r.text, r.first_seen, r.last_seen
+            SELECT r.id, r.app_name, r.bundle_id, r.text, r.layout, r.first_seen, r.last_seen
             FROM readings_fts JOIN readings AS r ON r.id = readings_fts.rowid
             WHERE readings_fts MATCH ?2
             ORDER BY r.last_seen DESC, r.id DESC LIMIT ?1
@@ -162,13 +170,16 @@ actor HistoryStore {
             }
             var readings: [Reading] = []
             while try Connection.next(statement, operation) {
+                let layout = try sqlite3_column_type(statement, 4) == SQLITE_NULL ? nil
+                    : Self.decoded(Connection.text(statement, 4, operation))
                 readings.append(Reading(
                     id: sqlite3_column_int64(statement, 0),
                     appName: try Connection.text(statement, 1, operation),
                     bundleID: try Connection.text(statement, 2, operation),
                     text: try Connection.text(statement, 3, operation),
-                    firstSeen: Date(timeIntervalSince1970: sqlite3_column_double(statement, 4)),
-                    lastSeen: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5))
+                    layout: layout,
+                    firstSeen: Date(timeIntervalSince1970: sqlite3_column_double(statement, 5)),
+                    lastSeen: Date(timeIntervalSince1970: sqlite3_column_double(statement, 6))
                 ))
             }
             return readings
@@ -195,6 +206,15 @@ actor HistoryStore {
             }
         }
         return total
+    }
+
+    private static func encoded(_ layout: ScreenLayout) throws -> String {
+        String(decoding: try JSONEncoder().encode(layout), as: UTF8.self)
+    }
+
+    /// A damaged layout only loses positions; the observation and its text stay readable.
+    private static func decoded(_ json: String) -> ScreenLayout? {
+        try? JSONDecoder().decode(ScreenLayout.self, from: Data(json.utf8))
     }
 
     private static func normalized(_ text: String) -> String {
@@ -374,6 +394,11 @@ private final class Connection {
                     INSERT INTO readings_fts(readings_fts, rowid, text) VALUES ('delete', old.id, old.text);
                 END;
                 """, "Initializing history")
+            // Archives written before line positions were kept gain a nullable column in place.
+            let migration = "Adding line positions to history"
+            let hasLayout = try statement("SELECT 1 FROM pragma_table_info('readings') WHERE name = 'layout'",
+                                          migration) { try Self.next($0, migration) }
+            if !hasLayout { try execute("ALTER TABLE readings ADD COLUMN layout TEXT", migration) }
         }
     }
 

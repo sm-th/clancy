@@ -1,3 +1,4 @@
+import SQLite3
 import XCTest
 @testable import Clancy
 
@@ -57,6 +58,31 @@ final class HistoryStoreTests: XCTestCase {
         XCTAssertEqual(history.map(\.id), [id, newerID])
         XCTAssertEqual(history.first?.firstSeen, start)
         XCTAssertEqual(history.first?.lastSeen, confirmed)
+    }
+
+    func testLinePositionsPersistAndAnOlderArchiveGainsTheColumn() async throws {
+        let directory = try temporaryDirectory()
+        defer { try? FileManager.default.removeItem(at: directory) }
+        let url = directory.appendingPathComponent("history.sqlite3")
+        // An archive written before Clancy kept line positions has no layout column.
+        var db: OpaquePointer?
+        XCTAssertEqual(sqlite3_open(url.path, &db), SQLITE_OK)
+        XCTAssertEqual(sqlite3_exec(db, """
+            CREATE TABLE readings (id INTEGER PRIMARY KEY AUTOINCREMENT, app_name TEXT NOT NULL,
+                bundle_id TEXT NOT NULL, text TEXT NOT NULL, first_seen REAL NOT NULL, last_seen REAL NOT NULL);
+            INSERT INTO readings (app_name, bundle_id, text, first_seen, last_seen)
+                VALUES ('Editor', 'example.editor', 'Older text', 1700000000, 1700000000);
+            """, nil, nil, nil), SQLITE_OK)
+        sqlite3_close(db)
+
+        let layout = ScreenLayout(w: 800, h: 600, lines: [.init(x: 10, y: 20, w: 300, h: 16, c: 97, t: "Newer text")])
+        let store = try HistoryStore(url: url)
+        _ = try await store.record(episode: UUID(), appName: "Editor", bundleID: "example.editor", text: "Newer text",
+                                   layout: layout, at: Date(timeIntervalSince1970: 1_700_000_010))
+        let history = try await HistoryStore(url: url).recent(query: "")
+        XCTAssertEqual(history.map(\.text), ["Newer text", "Older text"])
+        XCTAssertEqual(history.first?.layout, layout)
+        XCTAssertNil(history.last?.layout)
     }
 
     private func temporaryDirectory() throws -> URL {

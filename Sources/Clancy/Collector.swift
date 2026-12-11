@@ -303,13 +303,14 @@ final class Collector: ObservableObject {
         var current = initial
         let token = current.generation
         do {
-            let image = try await capture(current.target, generation: token)
+            let frame = try await capture(current.target, generation: token)
             guard valid(token) else { return current }
-            guard let image else {
+            guard let frame else {
                 totals.skipped += 1
                 reportCaptureFailure("No frame from the foreground window", bundleID: current.target.bundleID)
                 return current
             }
+            let image = frame.image
             let observed = Date()
             let now = ProcessInfo.processInfo.systemUptime
             totals.samples += 1
@@ -345,9 +346,9 @@ final class Collector: ObservableObject {
                 return current
             }
             totals.ocrRuns += 1
-            let text: String
+            let recognized: RecognizedText
             do {
-                text = try await ScreenText.recognize(image)
+                recognized = try await ScreenText.recognize(image, windowSize: frame.size)
                 totals.ocrSeconds += ProcessInfo.processInfo.systemUptime - now
             } catch {
                 totals.ocrSeconds += ProcessInfo.processInfo.systemUptime - now
@@ -358,7 +359,8 @@ final class Collector: ObservableObject {
             guard valid(token) else { return current }
             do {
                 let id = try await archive.record(episode: current.id, appName: current.target.appName,
-                                                  bundleID: current.target.bundleID, text: text, at: observed,
+                                                  bundleID: current.target.bundleID, text: recognized.text,
+                                                  layout: recognized.layout, at: observed,
                                                   image: saveImages ? image : nil)
                 if id != 0, id != current.row { totals.recorded += 1 }
                 current.row = id == 0 ? nil : id
@@ -383,7 +385,7 @@ final class Collector: ObservableObject {
         return current
     }
 
-    private func capture(_ target: CaptureTarget, generation token: UUID) async throws -> CGImage? {
+    private func capture(_ target: CaptureTarget, generation token: UUID) async throws -> CapturedFrame? {
         defer { sampling.didFinishCapture(at: ProcessInfo.processInfo.systemUptime) }
         return try await sampler.capture(target, valid: { self.valid(token) })
     }

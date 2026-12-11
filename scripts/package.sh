@@ -22,6 +22,12 @@ app="$payload/Clancy.app"
 mkdir -p "$app/Contents/MacOS" "$mountpoint"
 install -m 0755 "$binary_dir/Clancy" "$app/Contents/MacOS/Clancy"
 install -m 0644 Resources/Info.plist "$app/Contents/Info.plist"
+# CFBundleVersion must only grow; the commit count of the packaged revision does.
+if [[ "$(git rev-parse --is-shallow-repository)" != false ]]; then
+    echo "package.sh needs the full git history to number the build" >&2
+    exit 1
+fi
+plutil -insert CFBundleVersion -string "$(git rev-list --count HEAD)" "$app/Contents/Info.plist"
 mkdir -p "$app/Contents/Resources"
 install -m 0644 THIRD_PARTY_NOTICES "$app/Contents/Resources/THIRD_PARTY_NOTICES"
 plutil -lint "$app/Contents/Info.plist"

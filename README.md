@@ -46,4 +46,4 @@ Compare collection enabled versus paused, on battery, with the same foreground a
 
 ## Publish a release
 
-Set the short version in `Resources/Info.plist`, increment `CFBundleVersion`, then push a matching `v` tag. GitHub Actions runs the tests, checks the mounted disk image, and publishes the Clancy DMG and its SHA-256 checksum.
+Write commit subjects as [Conventional Commits](https://www.conventionalcommits.org): `fix:` and `feat:` produce a release, `feat!:` or a `BREAKING CHANGE:` footer marks a breaking change, and types such as `ci:`, `docs:`, `test:` or `chore:` do not. On every push to `main`, release-please keeps a release pull request up to date with the next version, `CHANGELOG.md`, `version.txt` and `CFBundleShortVersionString` in `Resources/Info.plist`. Before 1.0, `fix` raises the patch version, `feat` and breaking changes the minor version. Merging that pull request tags `vX.Y.Z` and creates the GitHub release; GitHub Actions then runs the tests, checks the mounted disk image, and attaches the Clancy DMG and its SHA-256 checksum. `CFBundleVersion` is the commit count of the packaged revision.

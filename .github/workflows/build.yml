@@ -3,7 +3,6 @@ name: Build Clancy
 on:
   push:
     branches: [main]
-    tags: ['v*']
   pull_request:
   workflow_dispatch:
 
@@ -20,9 +19,8 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
-      - name: Check release version
-        if: ${{ startsWith(github.ref, 'refs/tags/v') }}
-        run: test "v$(plutil -extract CFBundleShortVersionString raw Resources/Info.plist)" = "$GITHUB_REF_NAME"
+        with:
+          fetch-depth: 0
       - name: Test capture scheduling and history
         run: swift test --arch arm64
       - name: Build and package
@@ -35,21 +33,3 @@ jobs:
             dist/SHA256SUMS
           if-no-files-found: error
           retention-days: 14
-
-  release:
-    if: ${{ github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v') }}
-    needs: macos
-    runs-on: ubuntu-latest
-    permissions:
-      actions: read
-      contents: write
-    steps:
-      - name: Publish the CI build to GitHub Releases
-        env:
-          GH_TOKEN: ${{ github.token }}
-        run: |
-          gh run download "$GITHUB_RUN_ID" --repo "$GITHUB_REPOSITORY" --name Clancy-macOS-arm64
-          sha256sum -c SHA256SUMS
-          gh release create "$GITHUB_REF_NAME" Clancy-macOS-arm64.dmg SHA256SUMS \
-            --repo "$GITHUB_REPOSITORY" --verify-tag --title "Clancy $GITHUB_REF_NAME" \
-            --notes 'Requires macOS 15 or later on Apple Silicon. Open the disk image and drag Clancy into Applications. The app is ad-hoc signed and is not notarized.'

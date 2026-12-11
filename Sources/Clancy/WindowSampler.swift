@@ -86,7 +86,10 @@ final class WindowSampler {
         }
         guard let window else {
             cached = nil
-            return .unavailable(.noVisibleWindow, bundleID: bundleID)
+            // Menu bar agents such as Control Center become frontmost while their panels are open
+            // but never own a normal window. Nothing is lost there, so it is not a capture failure.
+            let attributable = app.activationPolicy == .regular
+            return .unavailable(.noVisibleWindow, bundleID: attributable ? bundleID : nil)
         }
         let target = CaptureTarget(pid: app.processIdentifier, windowID: window.id,
                                    bundleID: bundleID, appName: app.localizedName ?? bundleID)

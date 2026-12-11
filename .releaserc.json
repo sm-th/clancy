@@ -1,0 +1,28 @@
+{
+  "branches": ["main"],
+  "tagFormat": "v${version}",
+  "plugins": [
+    "@semantic-release/commit-analyzer",
+    "@semantic-release/release-notes-generator",
+    [
+      "@semantic-release/exec",
+      {
+        "prepareCmd": "/bin/bash scripts/package.sh ${nextRelease.version}"
+      }
+    ],
+    [
+      "@semantic-release/github",
+      {
+        "assets": [
+          { "path": "dist/Clancy-macOS-arm64.dmg" },
+          { "path": "dist/SHA256SUMS" }
+        ],
+        "releaseNameTemplate": "Clancy v<%= nextRelease.version %>",
+        "releaseBodyTemplate": "<%= nextRelease.notes %>\n\nRequires macOS 15 or later on Apple Silicon. Open the disk image and drag Clancy into Applications. The app is ad-hoc signed and is not notarized.",
+        "successComment": false,
+        "failComment": false,
+        "releasedLabels": false
+      }
+    ]
+  ]
+}
